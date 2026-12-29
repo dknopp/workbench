@@ -39,7 +39,7 @@ def started(answer) -> list[str]:
 def open_as(store, settings, repo, job, agent) -> tuple[Path, str, str]:
     """An agent starts: its worktree, the name it holds the claim under, and what it is told."""
     path = agent_worktree(repo, agent)
-    task, said = tasks.open_job(store, settings, int(job["task"][1:]), job["job"], path, config.norm(path), agent)
+    task, said = tasks.open_job(store, settings, int(job["task"][1:]), job["job"], tasks.Agent(agent, path))
     return path, config.norm(path), said + "\n" + views.brief(store, settings, task)
 
 
@@ -186,16 +186,16 @@ def test_a_session_can_not_use_a_job_code_on_the_users_checkout(store, settings,
     add(store, settings, unattended=True)
     (job,) = fill(store, settings, run)["dispatch"]
     with pytest.raises(WorkbenchError, match="not an agent's worktree"):
-        tasks.open_job(store, settings, 1, job["job"], repo, "S1", "")
+        tasks.open_job(store, settings, 1, job["job"], tasks.Agent("", repo))
     assert tasks.get(store, P, 1)["claim"]["holder"] == ""
 
 
 def test_opening_again_never_resets_the_work(store, settings, repo, run):
     add(store, settings, unattended=True)
     (job,) = fill(store, settings, run)["dispatch"]
-    path, who, _ = open_as(store, settings, repo, job, "a1")
+    path, _, _ = open_as(store, settings, repo, job, "a1")
     (path / "b.txt").write_text("half\n")
-    _, said = tasks.open_job(store, settings, 1, job["job"], path, who, "a1")
+    _, said = tasks.open_job(store, settings, 1, job["job"], tasks.Agent("a1", path))
     assert not said and (path / "b.txt").read_text() == "half\n"
 
 
@@ -209,7 +209,7 @@ def test_worktrees_are_prepared_at_the_same_time(store, settings, repo, run):
     def start(index: int) -> str:
         path, job = paths[index], jobs[index]
         number, agent = int(job["task"][1:]), f"a{index}"
-        return tasks.open_job(store, settings, number, job["job"], path, config.norm(path), agent)[1]
+        return tasks.open_job(store, settings, number, job["job"], tasks.Agent(agent, path))[1]
 
     with ThreadPoolExecutor(count) as pool:
         assert all("newest origin/main" in said for said in pool.map(start, range(count)))
@@ -229,7 +229,7 @@ def test_a_killed_worker_is_replaced_and_its_checkpoint_kept(store, settings, re
         tasks.update(store, settings, 1, who, path, "progress", "still here", [], False)
     assert not fill(store, settings, run, second["job"])["dispatch"]
     task = tasks.get(store, P, 1)
-    assert task["status"] == "blocked" and "2 agents in a row" in task["blocked_reason"]
+    assert task["status"] == "blocked" and "2 agents ended" in task["blocked_reason"]
 
 
 def test_a_silent_job_is_given_up_when_its_claim_runs_out(store, settings, run):
@@ -348,3 +348,20 @@ def test_a_job_through_the_server(store, settings, repo, run):
         assert err and "is for work, not review" in text
 
     talk(steps)
+
+
+def test_putting_a_job_down_counts_only_while_the_run_goes_on(store, settings, repo, run):
+    add(store, settings, unattended=True)
+
+    def put_down(agent):
+        (job,) = fill(store, settings, run)["dispatch"]
+        path, who, _ = open_as(store, settings, repo, job, agent)
+        return lambda: tasks.update(store, settings, 1, who, path, "release", "half way", [], False)
+
+    assert "now todo" in put_down("a1")()
+    late = put_down("a2")
+    store.collection("runs").update_one({}, {"$set": {"ends": 0}})
+    assert "now todo" in late()
+    store.collection("runs").update_one({}, {"$set": {"ends": time.time() + 99}})
+    assert "now todo" in put_down("a3")()
+    assert "now blocked" in put_down("a4")()

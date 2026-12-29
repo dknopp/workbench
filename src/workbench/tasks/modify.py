@@ -11,6 +11,7 @@ from workbench import config, gitops, memory
 from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
+from workbench.tasks import runs
 from workbench.tasks.check import Submission, submission_problems, with_evidence, work_problems
 from workbench.tasks.common import add_note, branch_of, get, held, move, new_claim, touch
 from workbench.tasks.constants import DECISIONS, MAX_NOTE, MAX_PLAN, NEEDS_TEXT
@@ -113,6 +114,10 @@ def update(  # noqa: PLR0913, PLR0917
     if action == "block":
         move(store, task, "blocked", token=token, blocked_reason=text.strip()[:MAX_NOTE])
         return "; ".join([f"T{number} is blocked until the user decides", *said])
+    if action == "release" and task["claim"]["run"]:
+        runs.release(store, task)
+        now = get(store, settings.project, number)["status"]
+        return "; ".join([f"T{number} is no longer yours, and now {now}; its notes are kept", *said])
     if action == "release":
         move(store, task, "todo", token=token, event="released")
         return "; ".join([f"T{number} is released; its branch and notes are kept", *said])

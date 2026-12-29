@@ -205,7 +205,7 @@ def task_open(
     who = caller(worktree, session)
     if job or agent:
         number = rules.parse(task)
-        found, said = rules.open_job(who.store, who.settings, number, job, who.cwd, who.holder, agent)
+        found, said = rules.open_job(who.store, who.settings, number, job, rules.Agent(agent, who.cwd))
         if said and found["claim"]["kind"] == "work":
             said += f"\ntask_update with checkpoint=true pushes to {found['branch']}; open the pull request from that branch."
         return "\n\n".join(part for part in (said, views.brief(who.store, who.settings, found)) if part)

@@ -182,3 +182,33 @@ def test_a_reviewer_gets_exactly_the_branch_head(repo):
 def test_there_is_nothing_to_review_without_the_branch(repo):
     with pytest.raises(WorkbenchError, match="isn't on origin"):
         worktrees.for_reviewer(agent_worktree(repo), AGENT, BRANCH, "main")
+
+
+@pytest.mark.parametrize("theirs", ["newer\n", "clash\n"])
+def test_preparing_again_changes_nothing(repo, theirs):
+    """The answer to the first call can get lost, for example when the database goes away."""
+    path = agent_worktree(repo)
+    push_from_elsewhere(repo, BRANCH, "mine\n", "b.txt" if theirs == "newer\n" else "a.txt")
+    push_from_elsewhere(repo, "main", theirs)
+    said = worktrees.for_worker(path, AGENT, BRANCH, "main")
+    before = state(path)
+    assert worktrees.for_worker(path, AGENT, BRANCH, "main") == said and state(path) == before
+    if theirs == "newer\n":  # but the agent's own commits are never reset
+        (path / "c.txt").write_text("precious")
+        commit(path)
+        refused(path, "exist nowhere else")
+
+
+def test_a_failure_puts_the_worktree_back(repo, monkeypatch):
+    def fail(cwd, commit):
+        raise WorkbenchError("git merge failed")
+
+    path = agent_worktree(repo)
+    push_from_elsewhere(repo, BRANCH, "mine\n")
+    before = state(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(worktrees.gitops, "merge", fail)
+        with pytest.raises(WorkbenchError, match="merge failed"):
+            worktrees.for_worker(path, AGENT, BRANCH, "main")
+    assert state(path) == before and not worktrees.opened(path)
+    assert "earlier work" in worktrees.for_worker(path, AGENT, BRANCH, "main")

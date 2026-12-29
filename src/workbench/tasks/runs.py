@@ -11,11 +11,12 @@ from dataclasses import dataclass
 
 from pymongo.errors import DuplicateKeyError
 
+from workbench import run_state
 from workbench.config import HOUR, Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
 from workbench.tasks.common import expired, new_claim
-from workbench.tasks.jobs import give_up
+from workbench.tasks.jobs import give_up, hand_back
 from workbench.tasks.read import unfinished
 
 MODEL = "sonnet"  # for tasks that don't name one
@@ -63,7 +64,18 @@ def begin(store: Store, settings: Config, session: str, workers: int, hours: flo
         store.collection("runs").insert_one(run)
     except DuplicateKeyError:
         raise WorkbenchError(f"{settings.project} already has an active run") from None
+    run_state.write(settings.root, name, run["ends"], "ok")
     return run
+
+
+def release(store: Store, task: dict) -> None:
+    """End a run's job that wasn't submitted. While the run goes on it counts as a failed attempt, so that a task can't be
+    picked up and put down for ever."""
+    run = store.collection("runs").find_one({"_id": f"{task['project']}#{task['claim']['run']}"})
+    if run and verdict(run) == "ok":
+        give_up(store, task)
+    else:
+        hand_back(store, task)
 
 
 def verdict(run: dict) -> str:
@@ -81,7 +93,7 @@ def fill(store: Store, settings: Config, name: str, ended: list[str]) -> dict:
     for task in _running(store, run):
         if task["claim"]["token"] in ended or expired(task):
             with contextlib.suppress(WorkbenchError):  # it changed in the meantime, so there is nothing to give up
-                give_up(store, task)
+                release(store, task)
     now = verdict(run)
     jobs = _claim_free_slots(store, settings, run) if now == "ok" else []
     running = [f"T{task['number']} ({task['claim']['kind']})" for task in _running(store, run)]
@@ -89,7 +101,7 @@ def fill(store: Store, settings: Config, name: str, ended: list[str]) -> dict:
         "verdict": now,
         "dispatch": [job.dispatch() for job in jobs],
         "running": running,
-        "waiting": _waiting(store, settings),
+        "waiting": _waiting(store, settings.project),
     }
 
 
@@ -102,7 +114,7 @@ def _claim_free_slots(store: Store, settings: Config, run: dict) -> list[Job]:
     taken = {task["claim"]["slot"] for task in _running(store, run)}
     slots = [f"{run['_id']}/{i}" for i in range(run["workers"])]
     free, jobs = [slot for slot in slots if slot not in taken], []
-    for task in _candidates(store, settings):
+    for task in Board.read(store, settings.project).candidates():
         while free:
             try:
                 claimed = _claim(store, settings, task, run["name"], free[0])
@@ -135,36 +147,47 @@ def _claim(store: Store, settings: Config, task: dict, run: str, slot: str) -> d
     return claimed
 
 
-def _open(store: Store, settings: Config) -> tuple[list[dict], set[int]]:
-    """Tasks that no one holds, and which of their dependencies aren't done. An idle claim counts as free only if it was
-    a run's: a session that the user left open keeps its task."""
-    query = {"project": settings.project, "status": {"$in": ["todo", "doing", "review"]}}
-    rows = list(store.collection("tasks").find(query).sort([("priority", 1), ("number", 1)]))
-    free = [task for task in rows if not task["claim"] or (expired(task) and task["claim"]["run"])]
-    return free, set(unfinished(store, settings.project, sorted({d for task in free for d in task["depends_on"]})))
+@dataclass(frozen=True)
+class Board:
+    """The project's open tasks as they were at one moment."""
+
+    free: list[dict]  # no one holds them
+    undone: set[int]  # dependencies of those that aren't done
+
+    @classmethod
+    def read(cls, store: Store, project: str) -> Board:
+        """An idle claim counts as free only if it was a run's: a session that the user left open keeps its task."""
+        query = {"project": project, "status": {"$in": ["todo", "doing", "review"]}}
+        rows = store.collection("tasks").find(query).sort([("priority", 1), ("number", 1)])
+        free = [task for task in rows if not task["claim"] or (expired(task) and task["claim"]["run"])]
+        wanted = sorted({number for task in free for number in task["depends_on"]})
+        return cls(free, set(unfinished(store, project, wanted)))
+
+    def dependent(self) -> list[dict]:
+        """Tasks that wait for others."""
+        return [task for task in self.free if self.undone & set(task["depends_on"])]
+
+    def candidates(self) -> list[dict]:
+        """What a run may start, best first: reviews, then approved plans and returned work, then new tasks. Only tasks
+        with the ship gate: the others would count as done without a pull request that the user merges."""
+
+        def order(task: dict) -> int:
+            if task["status"] == "review":
+                return 0
+            return 1 if task["commit"] or task["plan"]["approved_rev"] or task["review"]["last"] else 2
+
+        waiting = self.dependent()
+        return sorted((t for t in self.free if t["gates"]["ship"] and t not in waiting), key=order)
 
 
-def _candidates(store: Store, settings: Config) -> list[dict]:
-    """What a run may start, best first: reviews, then approved plans and returned work, then new tasks. Only tasks with
-    the ship gate: the others would count as done without a pull request that the user merges."""
-
-    def order(task: dict) -> int:
-        if task["status"] == "review":
-            return 0
-        return 1 if task["commit"] or task["plan"]["approved_rev"] or task["review"]["last"] else 2
-
-    free, undone = _open(store, settings)
-    return sorted((t for t in free if t["gates"]["ship"] and not undone & set(t["depends_on"])), key=order)
-
-
-def _waiting(store: Store, settings: Config) -> dict[str, list[str]]:
+def _waiting(store: Store, project: str) -> dict[str, list[str]]:
     """The tasks a run can't start now, by reason. Only reasons that apply."""
-    free, undone = _open(store, settings)
-    owner = {"project": settings.project, "status": {"$in": ["approval", "ship", "blocked"]}}
+    board = Board.read(store, project)
+    owner = {"project": project, "status": {"$in": ["approval", "ship", "blocked"]}}
     groups = {
-        "for a free worker": _candidates(store, settings),
-        "for other tasks": [t for t in free if undone & set(t["depends_on"])],
+        "for a free worker": board.candidates(),
+        "for other tasks": board.dependent(),
         "for the user": list(store.collection("tasks").find(owner).sort("number", 1)),
-        "not for runs, no ship gate": [t for t in free if not t["gates"]["ship"]],
+        "not for runs, no ship gate": [task for task in board.free if not task["gates"]["ship"]],
     }
     return {why: [f"T{task['number']}" for task in group] for why, group in groups.items() if group}

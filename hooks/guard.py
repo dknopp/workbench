@@ -14,7 +14,8 @@ Workbench's tools, anywhere:
 
 Shell commands, in a repository set up for Workbench (the cwd, or a directory the command changes to):
 * ask   - merging a PR, also through `gh api`; pushing to the default branch. Approving check commands: anywhere.
-* deny  - force-pushing to the default branch.
+* deny  - force-pushing to the default branch, and to Workbench's own agents everything it would ask about: nobody is
+          there to answer, and those decisions are never theirs.
 """
 
 from __future__ import annotations
@@ -120,6 +121,13 @@ def for_shell(command: str, cwd: str) -> dict | None:
     return answer(*hit) if any(config.find(p) for p in places) else None
 
 
+def for_agents_shell(verdict: dict | None, agent: str) -> dict | None:
+    """Workbench's own agents work unattended, so what would ask the user is refused."""
+    if verdict and verdict["permissionDecision"] == "ask" and agent in AGENT_TOOLS:
+        return answer("deny", "that is for the user, never for an agent. Submit your task instead.")
+    return verdict
+
+
 def decide(payload: dict) -> dict | None:
     """The decision for one tool call, or None to leave it to the normal permissions."""
     name, tool_input = payload.get("tool_name") or "", payload.get("tool_input") or {}
@@ -127,7 +135,8 @@ def decide(payload: dict) -> dict | None:
         return (for_agent if payload.get("agent_id") else for_main)(
             name[len(config.TOOL_PREFIX) :], tool_input, payload
         )
-    return for_shell(str(tool_input.get("command") or ""), payload.get("cwd") or "")
+    verdict = for_shell(str(tool_input.get("command") or ""), payload.get("cwd") or "")
+    return for_agents_shell(verdict, payload.get("agent_type") or "")
 
 
 def log(verdict: dict, payload: dict) -> None:
