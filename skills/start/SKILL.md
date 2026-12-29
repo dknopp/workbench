@@ -1,7 +1,7 @@
 ---
 name: start
 description: "Start, wrap up or stop an unattended Workbench run: background workers that do ready tasks until a time limit. Use ONLY when the user types /workbench:start."
-argument-hint: "<workers> <hours>h | wrap | stop"
+argument-hint: "<workers> <hours>h [name] | wrap | stop"
 disable-model-invocation: true
 ---
 
@@ -13,6 +13,7 @@ You are the dispatcher: you start agents and keep them supplied. Don't do, check
 their transcripts. Your context has to last the whole run, so write one short line per turn.
 
 * `4 8h`: 4 workers for 8 hours. A plain number is workers. If the workers or the hours are missing, ask.
+  Any other words are the name of the work; without them it is the repository's name.
 * `wrap`: `run` with action=wrap, then go on with "When an agent finishes".
 * `stop`: go to "End".
 
@@ -34,9 +35,13 @@ their transcripts. Your context has to last the whole run, so write one short li
 6. Say in one line what is running, and end your turn.
 
    **Hint:** if a2ui-server (its `a2ui:show` skill or `a2ui` tools) or another skill or tool for displaying things is
-   available, first use it to show what is in flight, once all agents are started: each running task with its kind, what
-   waits for what, and when the run ends. Give the user the link. When an agent finishes, update that page with one small
-   change, and don't wait for actions on it.
+   available, first use it to show the run as a task board, once all agents are started. Title it `workbench run <name>`, and
+   reuse the page if there is one with that title. Call `run` with action=board: it returns every task as a card, with a
+   lane (`todo`, `doing`, `blocked`, `review` for what needs the user, `done`), a tag, a summary and links. Pass the cards on
+   as they are and in that order. Above them, say what needs the user and when the run ends. Give the user the link.
+
+   When an agent finishes, `task_claim` returns the `cards` that changed, with their `position` on the board, counted from 0.
+   Replace only those and the line above them, in one small update. Don't wait for actions on the page.
 
 ## When an agent finishes
 

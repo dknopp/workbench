@@ -33,7 +33,7 @@ creates the database container `workbench-db`, a download of about 1.4 GB.
 | `/workbench:plan [topic]` | Turns a conversation into tasks with checkable criteria |
 | `/workbench:tickets [focus]` | Finds the project's issue trackers (GitHub Issues, Jira Cloud, Trac, Linear) and links tasks to tickets |
 | `/workbench:ticket-updates [task]` | Suggests ticket updates that match the work, and posts those you agree to. In unattended runs they wait for `/workbench:review` |
-| `/workbench:start 3 8h` | Keeps 3 background workers busy with ready tasks for 8 hours. Also `wrap` (start nothing new) and `stop` |
+| `/workbench:start 3 8h` | Keeps 3 background workers busy with ready tasks for 8 hours. Also `wrap` (start nothing new) and `stop`. With a display such as [a2ui-server](https://github.com/dknopp/a2ui-server), it shows the run as a task board |
 | `/workbench:review [task]` | Walks you through plans to approve, pull requests to ship and blocked tasks, with their ticket updates |
 | `/workbench:ask [question]` | Answers from tasks, notes and lessons, with citations; without a question, the status |
 

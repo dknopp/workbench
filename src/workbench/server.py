@@ -24,7 +24,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
 
-from workbench import config, db, gitops, memory, stop_check, summary, views
+from workbench import board, config, db, gitops, memory, stop_check, summary, views
 from workbench import tasks as rules
 from workbench.config import CONFIG, native
 from workbench.exceptions import WorkbenchError
@@ -193,7 +193,11 @@ def task_claim(  # noqa: PLR0913, PLR0917
     of `dispatch` as a background agent. verdict: ok, wrap (start nothing new) or ended."""
     who = caller(worktree, session)
     if run:
-        return json.dumps(rules.fill(who.store, who.settings, run, ended or []), ensure_ascii=False)
+        answer = rules.fill(who.store, who.settings, run, ended or [])
+        if ended:
+            started = [job["task"] for job in answer["dispatch"]]
+            answer["cards"] = board.changed(who.store, rules.find(who.store, who.settings.project, run), ended, started)
+        return json.dumps(answer, ensure_ascii=False)
     found = rules.claim(who.store, who.settings, rules.parse(task), who.holder, str(who.cwd), take_over)
     return views.brief(who.store, who.settings, found)
 
@@ -351,7 +355,7 @@ def _belongs(folder: Path, root: Path) -> bool:
 
 @tool
 def run(  # noqa: PLR0913, PLR0917
-    action: Literal["start", "status", "usage", "wrap", "end"],
+    action: Literal["start", "status", "board", "usage", "wrap", "end"],
     workers: int = 0,
     hours: float = 0,
     replace: bool = False,
@@ -361,7 +365,7 @@ def run(  # noqa: PLR0913, PLR0917
     session: Session = "",
 ) -> str:
     """An unattended run, for /workbench:start. start: needs workers and hours; replace ends another active run, only if
-    the user says so. status: what runs and what waits. usage: record the tokens of jobs that ended. wrap: start nothing
+    the user says so. status: what runs and what waits. board: every task as a card, to show on a page. usage: record the tokens of jobs that ended. wrap: start nothing
     new. end: hand back what is left and get the summary; works again for a run that has ended."""
     who = caller(worktree, session)
     if action == "start":
@@ -369,6 +373,8 @@ def run(  # noqa: PLR0913, PLR0917
     found = rules.find(who.store, who.settings.project, run)
     if action == "end":
         return summary.text(who.store, rules.end(who.store, who.settings, found))
+    if action == "board":
+        return json.dumps(board.cards(who.store, found), ensure_ascii=False)
     if action == "usage":
         rules.record_usage(who.store, found, {report.job: report.tokens for report in usage or []})
         return "recorded"
