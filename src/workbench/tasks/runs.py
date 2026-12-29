@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pymongo.errors import DuplicateKeyError
 
 from workbench import run_state
-from workbench.config import HOUR, Config
+from workbench.config import HOUR, Config, ago
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
 from workbench.tasks.common import expired, new_claim
@@ -20,6 +20,7 @@ from workbench.tasks.jobs import give_up, hand_back
 from workbench.tasks.read import unfinished
 
 MODEL = "sonnet"  # for tasks that don't name one
+BUSY_SECONDS = 45 * 60  # a run that was active more recently is only replaced if the user says so
 AGENTS = {"work": "workbench:worker", "review": "workbench:reviewer"}
 
 
@@ -85,24 +86,105 @@ def verdict(run: dict) -> str:
     return "wrap" if run["wrapping"] or time.time() >= run["ends"] else "ok"
 
 
+def find(store: Store, project: str, name: str = "") -> dict:
+    """The run with this name, or else the active one."""
+    query = {"_id": f"{project}#{name.strip().upper()}"} if name.strip() else {"project": project, "active": True}
+    run = store.collection("runs").find_one(query)
+    if run is None:
+        raise WorkbenchError(f"there is no run {name} in {project}" if name.strip() else f"{project} has no active run")
+    return run
+
+
+def close_earlier(store: Store, settings: Config, replace: bool) -> dict | None:
+    """End a run that was left active, for example because the app was closed. One that was busy lately is only ended if
+    the user said so (`replace`)."""
+    run = store.collection("runs").find_one({"project": settings.project, "active": True})
+    if run is None:
+        return None
+    last = store.collection("events").find_one({"project": run["project"], "run": run["name"]}, sort=[("at", -1)])
+    active = max([run["started"], *([last["at"]] if last else []), *(t["updated"] for t in _running(store, run))])
+    if time.time() - active < BUSY_SECONDS and not replace:
+        raise WorkbenchError(
+            f"run {run['name']} is active, last {ago(active)}, with {len(_running(store, run))} jobs. Only if the user "
+            "says to end it, start again with replace=true"
+        )
+    return end(store, settings, run, "a new run was started")
+
+
 def fill(store: Store, settings: Config, name: str, ended: list[str]) -> dict:
     """Give up the jobs whose agents ended without submitting, then claim a job for every free slot."""
-    run = store.collection("runs").find_one({"_id": f"{settings.project}#{name.strip().upper()}"})
-    if run is None:
-        raise WorkbenchError(f"there is no run {name} in {settings.project}")
+    run = find(store, settings.project, name)
     for task in _running(store, run):
         if task["claim"]["token"] in ended or expired(task):
             with contextlib.suppress(WorkbenchError):  # it changed in the meantime, so there is nothing to give up
                 release(store, task)
-    now = verdict(run)
-    jobs = _claim_free_slots(store, settings, run) if now == "ok" else []
-    running = [f"T{task['number']} ({task['claim']['kind']})" for task in _running(store, run)]
-    return {
-        "verdict": now,
-        "dispatch": [job.dispatch() for job in jobs],
-        "running": running,
-        "waiting": _waiting(store, settings.project),
-    }
+    jobs = _claim_free_slots(store, settings, run) if verdict(run) == "ok" else []
+    run = find(store, settings.project, name)
+    if not run["active"]:  # another call ended the run meanwhile, perhaps before these claims were made
+        _hand_back_all(store, run)
+        jobs = []
+    return {"dispatch": [job.dispatch() for job in jobs], **status(store, run)}
+
+
+def status(store: Store, run: dict) -> dict:
+    """How a run stands: what runs, and what waits for what."""
+    running = [
+        {
+            "task": f"T{task['number']}",
+            "kind": task["claim"]["kind"],
+            "job": task["claim"]["token"],
+            "active": ago(task["updated"]),
+        }
+        for task in _running(store, run)
+    ]
+    left = round((run["ends"] - time.time()) / 60)  # below 0: overtime
+    now = {"run": run["name"], "verdict": verdict(run), "minutes_left": left}
+    return {**now, "running": running, "waiting": _waiting(store, run["project"])}
+
+
+def wrap(store: Store, settings: Config, run: dict) -> None:
+    """Start nothing new from now on."""
+    if not run["active"]:
+        raise WorkbenchError(f"run {run['name']} has already ended")
+    store.collection("runs").update_one({"_id": run["_id"], "active": True}, {"$set": {"wrapping": True}})
+    run_state.write(settings.root, run["name"], run["ends"], "wrap")
+
+
+def end(store: Store, settings: Config, run: dict, why: str = "") -> dict:
+    """End a run, and hand back the jobs that are left. Their checkpoints and notes stay for the next run."""
+    if not run["active"]:
+        return run
+    fields = {"active": False, "ended": time.time(), "why": why or _why(store, run)}
+    store.collection("runs").update_one({"_id": run["_id"]}, {"$set": fields})
+    run_state.write(settings.root, run["name"], run["ends"], "ended")
+    _hand_back_all(store, run)
+    return {**run, **fields}
+
+
+def _hand_back_all(store: Store, run: dict) -> None:
+    for task in _running(store, run):
+        with contextlib.suppress(WorkbenchError):  # it was submitted in the meantime
+            hand_back(store, task)
+
+
+def _why(store: Store, run: dict) -> str:
+    if time.time() >= run["ends"]:
+        return "the time limit was reached"
+    if run["wrapping"]:
+        return "the user asked to wrap up"
+    if not _running(store, run) and not Board.read(store, run["project"]).candidates():
+        return "no more tasks could start"
+    return "it was stopped"
+
+
+def record_usage(store: Store, run: dict, tokens: dict[str, int]) -> None:
+    """Save what jobs cost, by job code."""
+    query = {"project": run["project"], "run": run["name"], "event": "claimed", "job": {"$in": list(tokens)}}
+    known = {event["job"]: event["task"] for event in store.collection("events").find(query)}
+    if unknown := sorted(tokens.keys() - known.keys()):
+        raise WorkbenchError(f"run {run['name']} has no job {', '.join(unknown)}")
+    for job, count in tokens.items():
+        store.event(run["project"], "usage", known[job], run["name"], job=job, tokens=count)
 
 
 def _running(store: Store, run: dict) -> list[dict]:
@@ -143,7 +225,7 @@ def _claim(store: Store, settings: Config, task: dict, run: str, slot: str) -> d
         return_document=True,
     )
     if claimed:
-        store.event(task["project"], "claimed", task["number"], run, kind=kind)
+        store.event(task["project"], "claimed", task["number"], run, kind=kind, job=claim["token"])
     return claimed
 
 

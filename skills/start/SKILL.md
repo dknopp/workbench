@@ -1,0 +1,58 @@
+---
+name: start
+description: "Start, wrap up or stop an unattended Workbench run: background workers that do ready tasks until a time limit. Use ONLY when the user types /workbench:start."
+argument-hint: "<workers> <hours>h | wrap | stop"
+disable-model-invocation: true
+---
+
+# Unattended run
+
+Arguments: `$ARGUMENTS`
+
+You are the dispatcher: you start agents and keep them supplied. Don't do, check or review their work yourself, and don't read
+their transcripts. Your context has to last the whole run, so write one short line per turn.
+
+* `4 8h`: 4 workers for 8 hours. A plain number is workers. If the workers or the hours are missing, ask.
+* `wrap`: `run` with action=wrap, then go on with "When an agent finishes".
+* `stop`: go to "End".
+
+## Start
+
+1. Say how you read the arguments, with the clock time at which the run ends. Agents work without prompts only in auto mode:
+   if this session isn't in it, tell the user to switch.
+2. Call `run` with action=start, workers and hours.
+   * If it says that another run is active, ask the user whether to end that one. Only on their yes, repeat it with
+     replace=true.
+   * If it returns a `warning`, show it, call `run` with action=end and stop here.
+   * If it returns the summary of an earlier run, show it.
+3. Create one recurring wake-up every 30 minutes with `CronCreate` (load it with ToolSearch if needed), with this prompt:
+   the text under "Wake-up" with <run> filled in. Keep its id. If the tool isn't there, go on without it and tell the user
+   that a crashed agent will only be noticed when another one finishes.
+4. Call `task_claim` with run=<run>. Start every entry of `dispatch` with the Agent tool, all in one message, in the
+   background: `agent` is the subagent_type; pass description, model and prompt exactly as they are.
+5. Say in one line what is running, and end your turn.
+
+## When an agent finishes
+
+In one message, call `run` with action=usage and its job code and tokens (from the notification), and `task_claim` with the run
+and `ended` = its job code. Do the same however the agent ended: Workbench knows whether it submitted. Then:
+
+* `dispatch` has entries: start them, as above. Always a new agent, never an earlier one.
+* `dispatch` and `running` are both empty: go to "End". What is left waits for the user.
+* `verdict` is `wrap`: nothing new starts. End your turn, and wait for the running agents.
+* `verdict` is `ended`: go to "End".
+
+## Wake-up
+
+> Workbench run <run>, wake-up. Call Workbench's `run` with action=status and run=<run>. Compare `running` with the agents
+> that still run in this session; their descriptions name the task. Then call `task_claim` with run=<run> and `ended` = the
+> job codes whose agent is gone, if any. Start every entry of `dispatch` as a background agent, with its agent as the
+> subagent_type and its description, model and prompt as they are. If nothing is dispatched and nothing is running, if the
+> verdict is ended, or if `minutes_left` is below -30: stop this run's agents, call `run` with action=end and run=<run>,
+> delete this wake-up, and show the summary. Otherwise say one short line.
+
+## End
+
+1. Stop the agents of this run that are still running.
+2. Call `run` with action=end. Delete the wake-up.
+3. Show the summary as it is. Tell the user that `/workbench:review` walks them through what needs them.

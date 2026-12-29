@@ -7,7 +7,7 @@
 It matches text, so it is a safety net and not a security boundary; GitHub branch protection is that.
 
 Workbench's tools, anywhere:
-* ask   - task_decide approve or drop, and taking over another session's task.
+* ask   - task_decide approve or drop, taking over another session's task, and ending a run to start another.
 * deny  - tools a subagent has no business with, and any `worktree` that isn't the subagent's own. One server serves a
           session and all its agents, so this is what stops an agent acting on another's task.
 * allow - the rest, in a repository set up for Workbench. Fills in `session` (and `worktree`) for main sessions.
@@ -99,6 +99,8 @@ def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
         )
     if tool == "task_claim" and tool_input.get("take_over"):
         return answer("ask", "taking a task from another session is your call.", updatedInput=new)
+    if tool == "run" and tool_input.get("replace"):
+        return answer("ask", "ending another run is your call.", updatedInput=new)
     if not config.find(new.get("worktree") or payload.get("cwd") or "."):
         return None  # not set up here: normal permissions apply, and the server explains
     return answer("allow", "Workbench's own tool.", updatedInput=new)

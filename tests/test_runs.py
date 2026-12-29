@@ -15,7 +15,7 @@ from test_server import talk
 from test_tasks import P, add, approve_checks, finish, force, spec
 from test_worktrees import agent_worktree
 
-from workbench import config, tasks, views
+from workbench import config, run_state, summary, tasks, views
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
 
@@ -76,7 +76,8 @@ def test_free_slots_are_filled_and_the_rest_waits(store, settings, run):
     add(store, settings, spec("by hand"))
     answer = fill(store, settings, run)
     assert answer["verdict"] == "ok" and started(answer) == ["T3", "T1"]
-    assert answer["running"] == ["T1 (work)", "T3 (work)"]
+    assert [(job["task"], job["kind"]) for job in answer["running"]] == [("T1", "work"), ("T3", "work")]
+    assert {job["job"] for job in answer["running"]} == {job["job"] for job in answer["dispatch"]}
     assert answer["waiting"] == {
         "for a free worker": ["T2"],
         "for other tasks": ["T4"],
@@ -149,6 +150,7 @@ def test_parallel_processes_never_exceed_the_workers(store, settings, dbname, re
     numbers = add(store, settings, *[spec(f"t{i}") for i in range(60)], unattended=True)
     for number in numbers[:10]:
         force(store, number, "review", claim=False)
+    approve_checks(store, settings)
     tasks.begin(store, settings, "S1", WORKERS, 1)
     ctx = multiprocessing.get_context("spawn")
     start, out = ctx.Event(), ctx.Queue()
@@ -365,3 +367,121 @@ def test_putting_a_job_down_counts_only_while_the_run_goes_on(store, settings, r
     store.collection("runs").update_one({}, {"$set": {"ends": time.time() + 99}})
     assert "now todo" in put_down("a3")()
     assert "now blocked" in put_down("a4")()
+
+
+# ------------------------------------------------------------------ the run as a whole
+
+
+def test_the_summary_covers_the_whole_run(store, settings, repo, run):
+    specs = [spec("Ship me", ref="a"), spec("Give me up"), spec("After", depends_on=["a"])]
+    add(store, settings, *specs, unattended=True)
+    first, second = fill(store, settings, run)["dispatch"]
+    path, who, _ = open_as(store, settings, repo, first, "a1")
+    do_work(store, settings, 1, path, who)
+    (retry,) = fill(store, settings, run, first["job"], second["job"])["dispatch"]
+    active = tasks.find(store, P)
+    tasks.record_usage(store, active, {first["job"]: 1000, second["job"]: 500})
+    with pytest.raises(WorkbenchError, match="no job nope"):
+        tasks.record_usage(store, active, {"nope": 1})
+    # the run began before midnight, two days ago
+    long_ago = time.time() - 40 * 3600
+    store.collection("runs").update_one({}, {"$set": {"started": long_ago}})
+    store.collection("events").update_one({"event": "claimed"}, {"$set": {"at": long_ago}})
+    ended = tasks.end(store, settings, tasks.find(store, P))
+    out = summary.text(store, ended)
+    assert "40.0 h, 2 workers" in out and "Ended because it was stopped" in out
+    assert 'T1 "Ship me": merge https://x/1' in out and "T3 can't start until you have shipped T1" in out
+    assert "continues these\n- T2" in out and "T2: an agent ended without submitting" in out
+    assert "tokens are compared in UTC here" in out
+    assert "1,500 tokens in 3 jobs. PARTIAL: 1 of them" in out
+    assert tasks.get(store, P, 2)["claim"] is None and retry["task"] == "T2"
+    assert summary.text(store, tasks.end(store, settings, ended)) == out  # ending again changes nothing
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [({}, "no more tasks could start"), ({"wrapping": True}, "asked to wrap up"), ({"ends": 0}, "time limit")],
+)
+def test_why_a_run_ended(store, settings, run, change, why):
+    store.collection("runs").update_one({}, {"$set": {"active": True, **change}})
+    assert why in tasks.end(store, settings, tasks.find(store, P))["why"]
+    assert run_state.read(settings.root)["verdict"] == "ended"
+
+
+def test_wrapping_up_starts_nothing_new(store, settings, run):
+    add(store, settings, unattended=True)
+    tasks.wrap(store, settings, tasks.find(store, P))
+    answer = fill(store, settings, run)
+    assert answer["verdict"] == "wrap" and not answer["dispatch"]
+    assert run_state.read(settings.root)["verdict"] == "wrap"
+
+
+def test_wrapping_up_an_old_run_does_not_reach_a_newer_one(store, settings, run):
+    old = tasks.end(store, settings, tasks.find(store, P))
+    tasks.begin(store, settings, "S1", 1, 1)
+    with pytest.raises(WorkbenchError, match="already ended"):
+        tasks.wrap(store, settings, old)
+    assert run_state.read(settings.root)["verdict"] == "ok"
+
+
+def test_a_run_that_ends_while_jobs_are_handed_out_keeps_none(store, settings, run, monkeypatch):
+    add(store, settings, unattended=True)
+    real = tasks.runs.Board.read
+
+    def end_first(*arguments):
+        monkeypatch.setattr(tasks.runs.Board, "read", real)
+        tasks.end(store, settings, tasks.find(store, P))
+        return real(*arguments)
+
+    monkeypatch.setattr(tasks.runs.Board, "read", end_first)
+    answer = fill(store, settings, run)
+    assert answer["verdict"] == "ended" and not answer["dispatch"] and not answer["running"]
+    assert tasks.get(store, P, 1)["status"] == "todo"
+
+
+def test_an_earlier_run_is_closed_but_a_busy_one_only_if_the_user_says_so(store, settings, run):
+    add(store, settings, unattended=True)
+    fill(store, settings, run)
+    with pytest.raises(WorkbenchError, match="R1 is active.*with 1 jobs"):
+        tasks.close_earlier(store, settings, False)
+    old = {"$set": {"started": 0, "at": 0, "updated": 0}}
+    for name in ("runs", "events", "tasks"):
+        store.collection(name).update_many({}, old)
+    assert tasks.close_earlier(store, settings, False)["name"] == run
+    assert tasks.get(store, P, 1)["status"] == "todo"
+    assert tasks.close_earlier(store, settings, False) is None
+    tasks.begin(store, settings, "S1", 1, 1)
+    assert tasks.close_earlier(store, settings, True)["name"] == "R2"
+
+
+def test_a_run_through_the_server(store, settings, repo, tmp_path):
+    add(store, settings, unattended=True)
+    who = {"worktree": str(repo), "session": "S1"}
+
+    async def steps(call, session):
+        err, text = await call("run", action="start", workers=2, hours=1, **who)
+        assert err and "aren't the ones the user approved" in text
+        approve_checks(store, settings)
+        assert (await call("run", action="status", **who))[0]
+        err, text = await call("run", action="start", workers=2, hours=1, **who)
+        assert not err and json.loads(text)["run"] == "R1" and "was opened in" in json.loads(text)["warning"]
+        (job,) = json.loads((await call("task_claim", run="R1", **who))[1])["dispatch"]
+        assert await call("run", action="usage", usage=[{"job": job["job"], "tokens": 7}], **who) == (False, "recorded")
+        assert json.loads((await call("run", action="wrap", **who))[1])["verdict"] == "wrap"
+        err, text = await call("run", action="end", **who)
+        assert not err and "7 tokens in 1 jobs" in text
+        assert (await call("run", action="end", run="R1", **who))[1] == text
+        text = (await call("run", action="start", workers=1, hours=1, **who))[1]
+        assert "earlier_run" not in json.loads(text)
+
+    talk(steps, CLAUDE_PROJECT_DIR=str(tmp_path))
+
+
+def test_the_guard_asks_before_a_run_is_replaced(repo):
+    def decided(**payload):
+        call = {"tool_name": config.TOOL_PREFIX + "run", "cwd": str(repo), "session_id": "S1"}
+        return guard.decide({**call, "tool_input": {"action": "start"}, **payload})["permissionDecision"]
+
+    assert decided() == "allow"
+    assert decided(tool_input={"action": "start", "replace": True}) == "ask"
+    assert decided(agent_id="a1", agent_type="workbench:worker") == "deny"

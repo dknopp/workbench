@@ -1,4 +1,4 @@
-"""The MCP server: eleven tools over the rules in workbench.tasks.
+"""The MCP server: twelve tools over the rules in workbench.tasks.
 
 One process serves a session and all its subagents, and tools run in parallel threads. So nothing here changes the
 working directory or keeps per-request state, and nothing prints to stdout, which carries the protocol. The server can't
@@ -12,6 +12,7 @@ import functools
 import json
 import os
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -23,7 +24,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
 
-from workbench import config, db, gitops, memory, stop_check, views
+from workbench import config, db, gitops, memory, stop_check, summary, views
 from workbench import tasks as rules
 from workbench.config import CONFIG, native
 from workbench.exceptions import WorkbenchError
@@ -152,6 +153,11 @@ class Finding(BaseModel):  # noqa: D101 - a docstring would become part of the t
     severity: Literal["blocker", "major", "minor"]
     where: str = Field(default="", description="path:line; needed for blocker and major")
     text: str = Field(description="What is wrong, and what would fix it")
+
+
+class JobUsage(BaseModel):  # noqa: D101 - a docstring would become part of the tool's schema
+    job: str = Field(description="The job's code")
+    tokens: int = Field(ge=0)
 
 
 def dumps(items: list[BaseModel] | None) -> list[dict]:
@@ -314,6 +320,61 @@ def task_link(  # noqa: PLR0913, PLR0917
     if not remove and not (ticket["vendor"] and ticket["key"]):
         raise WorkbenchError("vendor and key are needed")
     return rules.link(who.store, who.settings, rules.parse(task), None if remove else ticket)
+
+
+def _start(who: Caller, workers: int, hours: float, replace: bool) -> dict:
+    """Start a run, after closing one that was left open. The answer for the dispatcher."""
+    if why := rules.checks_problem(who.store, who.settings):
+        raise WorkbenchError(why)
+    earlier = rules.close_earlier(who.store, who.settings, replace)
+    started = rules.begin(who.store, who.settings, who.session, workers, hours)
+    answer = {**rules.status(who.store, started), "ends": time.strftime("%a %H:%M", time.localtime(started["ends"]))}
+    if earlier:
+        answer["earlier_run"] = summary.text(who.store, earlier)
+    opened = os.environ.get("CLAUDE_PROJECT_DIR")
+    if opened and not _belongs(Path(opened), who.settings.root):
+        answer["warning"] = (
+            f"this session was opened in {opened}, not in {who.settings.root.as_posix()}. Agents get their worktree from the "
+            "session's folder, so they can't work on this repository from here. Open a session in it and start there."
+        )
+    return answer
+
+
+def _belongs(folder: Path, root: Path) -> bool:
+    """Whether the folder is in the repository with this main checkout."""
+    try:
+        return config.norm(gitops.main_root(folder)) == config.norm(root)
+    except (WorkbenchError, OSError):
+        return False
+
+
+@tool
+def run(  # noqa: PLR0913, PLR0917
+    action: Literal["start", "status", "usage", "wrap", "end"],
+    workers: int = 0,
+    hours: float = 0,
+    replace: bool = False,
+    run: Annotated[str, Field(description="Like R3; without it, the active run")] = "",
+    usage: list[JobUsage] | None = None,
+    worktree: Worktree = "",
+    session: Session = "",
+) -> str:
+    """An unattended run, for /workbench:start. start: needs workers and hours; replace ends another active run, only if
+    the user says so. status: what runs and what waits. usage: record the tokens of jobs that ended. wrap: start nothing
+    new. end: hand back what is left and get the summary; works again for a run that has ended."""
+    who = caller(worktree, session)
+    if action == "start":
+        return json.dumps(_start(who, workers, hours, replace), ensure_ascii=False)
+    found = rules.find(who.store, who.settings.project, run)
+    if action == "end":
+        return summary.text(who.store, rules.end(who.store, who.settings, found))
+    if action == "usage":
+        rules.record_usage(who.store, found, {report.job: report.tokens for report in usage or []})
+        return "recorded"
+    if action == "wrap":
+        rules.wrap(who.store, who.settings, found)
+        found = rules.find(who.store, who.settings.project, found["name"])
+    return json.dumps(rules.status(who.store, found), ensure_ascii=False)
 
 
 @tool

@@ -26,13 +26,17 @@ here now, so ask now.
    * has a `description` with the context, the decisions made here and why, the files involved, the approach, how to test
      it, and what is out of scope;
    * depends on every other task that touches the same files, as well as those whose result it needs.
-4. **Gates.** Tasks have none by default: finishing one makes it done. Turn on
+4. **Attended or not.** Ask the user whether the tasks are for unattended runs (`/workbench:start`). If so, pass
+   `unattended`: each ends in a pull request that the user merges. The worker can't ask anyone, so leave nothing open. Tasks
+   that wait for others can only start once the user has merged those, so keep chains short.
+5. **Gates.** Interactive tasks have none by default: finishing one makes it done. Unattended ones have `ship`. Turn on
    * `approval` for public APIs, security boundaries, data migrations and concurrency: the plan waits for the user;
-   * `ship` when it should end in a pull request that the user merges.
-   Leave `review` off and don't use `unattended`: the reviewer and unattended runs aren't built yet, and such a task
-   would wait in `review` with nobody to pick it up.
-5. **Show the draft** (title, criteria, dependencies, gates, with the reason for each gate) and wait for the user's
+   * `ship` when it should end in a pull request that the user merges;
+   * `review` for unattended tasks that are risky: security, permissions, money, data that could be lost, concurrency, or
+     code that much else depends on. Another agent then reviews the work before the user sees it, which costs about as much
+     as another worker, so leave it off for the rest. Never for interactive tasks: only a run starts reviewers.
+6. **Show the draft** (title, criteria, dependencies, gates, with the reason for each gate) and wait for the user's
    go-ahead.
-6. **Create** them all with one `task_add` call, using `ref` for dependencies between them. Link each task that came from a ticket with
+7. **Create** them all with one `task_add` call, using `ref` for dependencies between them. Link each task that came from a ticket with
    `task_link`. Report the numbers. A task is
    started with `task_claim`, in this session or any other.
