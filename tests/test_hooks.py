@@ -105,6 +105,22 @@ def test_guard_accepts_git_bash_paths(repo):
         ("git push origin main", "ask"),
         ("git push --force origin main", "deny"),
         ("git push origin wb/T1", None),
+        ("git push -u origin HEAD:wb/T1", None),
+        ("git push --force origin fix/main-menu", None),
+        ("git push origin main:backup", None),
+        ("git push --tags", None),
+        ("git push", "ask"),
+        ("git push origin HEAD", "ask"),
+        ("git push origin HEAD:refs/heads/main", "ask"),
+        ("git push -o ci.skip origin 'main'", "ask"),
+        ("git push --all origin", "ask"),
+        ("git -c user.name=x -C . push origin main", "ask"),
+        ("git switch -c wb/T1 && git push", None),
+        ("git checkout wb/T1 && git merge x && git checkout main && git push", "ask"),
+        ("git checkout a.txt && git push", "ask"),
+        ("git push -fu origin main", "deny"),
+        ("git push origin +HEAD:main", "deny"),
+        ("git push origin main && git push --force", "deny"),
         ("uv run x/run_admin.py approve-checks .", "ask"),
         ("ls", None),
     ],
@@ -286,3 +302,13 @@ def test_running_agents_are_told_when_time_is_up(repo):
     assert "has ended" in timeup.decide(payload, 1000 + timeup.REMIND_SECONDS + 1)
     out = json.loads(hook("timeup.py", {**payload, "agent_id": "e"}))
     assert "has ended" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_guard_protects_the_configured_base_branch(repo, tmp_path):
+    settings_file = repo / config.CONFIG
+    settings_file.write_text(settings_file.read_text().replace("[checks]", 'base_branch = "trunk"\n[checks]'))
+    assert ask("Bash", {"command": "git push origin trunk"}, repo)["permissionDecision"] == "ask"
+    assert ask("Bash", {"command": f'git -C "{repo.as_posix()}" push'}, tmp_path)["permissionDecision"] == "ask"
+    git(repo, "switch", "-qc", "wb/T1")
+    assert ask("Bash", {"command": "git push"}, repo) is None
+    assert ask("Bash", {"command": "git push origin main"}, tmp_path) is None

@@ -30,21 +30,15 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from workbench import config  # noqa: E402
+from workbench import config, gitops, pushes  # noqa: E402
+from workbench.exceptions import WorkbenchError  # noqa: E402
 
-DENY = [
-    (
-        re.compile(r"\bgit\s+push\b[^|;&]*(--force\b|-f\b|--force-with-lease\b)[^|;&]*\b(main|master)\b"),
-        "Force-pushing to main/master is never allowed.",
-    )
-]
-ASK = [
+MERGES = [
     (re.compile(r"\bgh\s+pr\s+merge\b"), "Merging a PR is your call."),
     (
         re.compile(r"\bgh\s+api\b.*?(/merges?\b|mergePullRequest|enablePullRequestAutoMerge|mergeBranch)", re.S),
         "Merging through the API is your call.",
     ),
-    (re.compile(r"\bgit\s+push\b[^|;&]*\b(HEAD:)?(refs/heads/)?(main|master)\b"), "Pushing to the default branch."),
 ]
 APPROVE_CHECKS = re.compile(r"run_admin\.py\b.*\bapprove-checks\b", re.S)
 CD = re.compile(r"""\b(?:cd|pushd|Set-Location)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>'"]+)""", re.I)
@@ -84,7 +78,7 @@ def for_agent(tool: str, tool_input: dict, payload: dict) -> dict:
     return answer("allow", "Workbench's own tool.", updatedInput=new)
 
 
-def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
+def for_main(tool: str, tool_input: dict, payload: dict) -> dict | None:
     """Fill in the session and worktree; ask the user about the decisions that are theirs."""
     new = {**tool_input, "session": payload.get("session_id") or ""}
     if not tool_input.get("worktree") and config.find(payload.get("cwd") or "."):
@@ -110,17 +104,33 @@ def for_shell(command: str, cwd: str) -> dict | None:
     """Ask about or deny merges and pushes in repositories set up for Workbench. None: no opinion."""
     if APPROVE_CHECKS.search(command):
         return answer("ask", "these check commands will run without further prompts. Approving them is your call.")
-    hit = next(
-        ((d, why) for d, rules in (("deny", DENY), ("ask", ASK)) for pattern, why in rules if pattern.search(command)),
-        None,
-    )
-    if not hit:
+    merges = next((why for pattern, why in MERGES if pattern.search(command)), None)
+    found = pushes.find(command)
+    if not merges and not found:
         return None
     here, places = Path(cwd or "."), [Path(cwd or ".")]
     for match in CD.finditer(command):
         here = here / Path(config.native(match.group(1))).expanduser()
         places.append(here)
-    return answer(*hit) if any(config.find(p) for p in places) else None
+    verdicts = [for_push(push, here / config.native(push.folder), places) for push in found]
+    if merges and any(config.find(place) for place in places):
+        verdicts.append(answer("ask", merges))
+    return next((v for wanted in ("deny", "ask") for v in verdicts if v and v["permissionDecision"] == wanted), None)
+
+
+def for_push(push: pushes.Push, folder: Path, places: list[Path]) -> dict | None:
+    """The default branch is the user's: ask before a push to it, and never force one."""
+    root = next((found for place in (folder, *places) if (found := config.find(place))), None)
+    if root is None:
+        return None
+    protected = {"main", "master"}
+    with contextlib.suppress(WorkbenchError):  # settings that can't be read
+        protected.add(config.load(root).base)
+    if not pushes.reaches(push, protected, lambda: gitops.branch(folder if folder.is_dir() else root)):
+        return None
+    if push.force:
+        return answer("deny", "force-pushing to the default branch is never allowed.")
+    return answer("ask", "pushing to the default branch is your call.")
 
 
 def for_agents_shell(verdict: dict | None, agent: str) -> dict | None:

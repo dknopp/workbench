@@ -37,6 +37,5 @@ here now, so ask now.
      as another worker, so leave it off for the rest. Never for interactive tasks: only a run starts reviewers.
 6. **Show the draft** (title, criteria, dependencies, gates, with the reason for each gate) and wait for the user's
    go-ahead.
-7. **Create** them all with one `task_add` call, using `ref` for dependencies between them. Link each task that came from a ticket with
-   `task_link`. Report the numbers. A task is
-   started with `task_claim`, in this session or any other.
+7. **Create** them all with one `task_add` call, using `ref` for dependencies between them. Link each task that came from a
+   ticket with `task_link`. Report the numbers. A task is started with `task_claim`, in this session or any other.

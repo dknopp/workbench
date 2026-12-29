@@ -7,15 +7,15 @@ that later sessions find by meaning.
 MongoDB holds the state, a small MCP server enforces the rules, hooks make sure they are followed, and skills handle what
 needs judgment.
 
-**Status:** working memory and unattended runs are built; unattended runs haven't had a long live run yet. Not built yet:
+**Status:** working memory and unattended runs are built; unattended runs have only had short live runs so far. Not built yet:
 automatic two-way sync with issue trackers; for now the ticket skills suggest updates.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), Git 2.38 or later, and Podman or Docker.
+You need [uv](https://docs.astral.sh/uv/), Git 2.38 or later, and Podman or Docker. So far it has only been used on Windows 11.
 
 ```powershell
-claude plugin marketplace add C:\Users\dankn\projects\workbench
+claude plugin marketplace add dknopp/workbench
 ```
 
 ```powershell
@@ -47,8 +47,8 @@ one. Start it in a session opened in the repository, in auto mode, and leave the
 `.claude/worktrees/` afterwards.
 
 **What always asks you:** approving a plan, dropping a task, taking a task over from another session, ending a run to start
-another, approving check commands, merging a PR and pushing to the default branch. The guard matches command text, so it is a safety net: turn on
-branch protection as well.
+another, approving check commands, merging a PR and pushing to the default branch. The guard matches command text, so it is
+a safety net: turn on branch protection as well.
 
 ## Settings
 

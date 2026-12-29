@@ -465,6 +465,8 @@ def test_a_run_through_the_server(store, settings, repo, tmp_path):
         assert (await call("run", action="status", **who))[0]
         err, text = await call("run", action="start", workers=2, hours=1, **who)
         assert not err and json.loads(text)["run"] == "R1" and "was opened in" in json.loads(text)["warning"]
+        assert (await call("run", action="start", workers=0, hours=1, replace=True, **who))[0]
+        assert json.loads((await call("run", action="status", **who))[1])["verdict"] == "ok"  # R1 wasn't ended for it
         (job,) = json.loads((await call("task_claim", run="R1", **who))[1])["dispatch"]
         assert await call("run", action="usage", usage=[{"job": job["job"], "tokens": 7}], **who) == (False, "recorded")
         assert json.loads((await call("run", action="wrap", **who))[1])["verdict"] == "wrap"

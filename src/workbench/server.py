@@ -324,6 +324,7 @@ def task_link(  # noqa: PLR0913, PLR0917
 
 def _start(who: Caller, workers: int, hours: float, replace: bool) -> dict:
     """Start a run, after closing one that was left open. The answer for the dispatcher."""
+    rules.check_size(workers, hours)  # before an earlier run is ended for this one
     if why := rules.checks_problem(who.store, who.settings):
         raise WorkbenchError(why)
     earlier = rules.close_earlier(who.store, who.settings, replace)

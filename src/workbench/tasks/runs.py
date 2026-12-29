@@ -46,10 +46,15 @@ class Job:
         }
 
 
-def begin(store: Store, settings: Config, session: str, workers: int, hours: float) -> dict:
-    """Start a run. A project has one active run at most."""
+def check_size(workers: int, hours: float) -> None:
+    """Refuse a run without workers or time."""
     if workers < 1 or hours <= 0:
         raise WorkbenchError("a run needs at least 1 worker and a time limit above 0 hours")
+
+
+def begin(store: Store, settings: Config, session: str, workers: int, hours: float) -> dict:
+    """Start a run. A project has one active run at most."""
+    check_size(workers, hours)
     now, name = time.time(), f"R{store.next_run(settings.project)}"
     run = {
         "_id": f"{settings.project}#{name}",

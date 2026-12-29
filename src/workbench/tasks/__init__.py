@@ -12,7 +12,7 @@ from workbench.tasks.jobs import Agent, open_job
 from workbench.tasks.modify import claim, decide, finish, link, update
 from workbench.tasks.read import listing, ready, ready_after, unfinished
 from workbench.tasks.review import Review, review
-from workbench.tasks.runs import begin, close_earlier, end, fill, find, record_usage, status, wrap
+from workbench.tasks.runs import begin, check_size, close_earlier, end, fill, find, record_usage, status, wrap
 
 __all__ = [
     "DECISIONS",
@@ -25,6 +25,7 @@ __all__ = [
     "add",
     "add_note",
     "begin",
+    "check_size",
     "checks_problem",
     "claim",
     "close_earlier",
