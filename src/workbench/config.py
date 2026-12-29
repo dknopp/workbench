@@ -62,6 +62,8 @@ class Config:
     check_timeout: float = 20
     gates: dict = field(default_factory=dict)
     leases: dict = field(default_factory=dict)
+    review_rounds: int = 2
+    ticket_posts: bool = False  # post status and pull request links to tickets without asking
     memory: dict = field(default_factory=dict)
     stop_check: dict = field(default_factory=dict)
 
@@ -93,11 +95,13 @@ def load(root: Path) -> Config:
         check_timeout=float(checks.get("timeout_minutes", 20)),
         gates={
             "approval": False,
-            "review": True,
+            "review": False,  # only for risky tasks: a review costs about as much as another worker
             "ship": True,
             **{k: v for k, v in raw.get("gates", {}).items() if isinstance(v, bool)},
         },
         leases={"work": 180, "review": 60, **raw.get("leases", {})},
+        review_rounds=int(raw.get("review", {}).get("max_rounds", 2)),
+        ticket_posts=raw.get("tickets", {}).get("auto_post") is True,
         memory={
             "share": False,
             "cap": 2000,

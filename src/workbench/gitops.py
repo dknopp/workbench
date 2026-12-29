@@ -89,10 +89,26 @@ def remote_head(cwd: Path, name: str) -> str:
     return out.split()[0] if out else ""
 
 
+def fetch(cwd: Path, name: str) -> str:
+    """Fetch one branch from the remote and return its commit. Leaves the shared origin/* refs alone, because parallel
+    workers would fail on each other's locks."""
+    git(cwd, "fetch", "--quiet", "--no-auto-maintenance", "--refmap=", "origin", f"refs/heads/{name}")
+    return git(cwd, "rev-parse", "FETCH_HEAD")
+
+
+def merge(cwd: Path, commit: str) -> list[str]:
+    """Merge a commit into HEAD. Returns the files in conflict and leaves those to resolve; any other failure is an
+    error. Commit hooks are skipped: task_verify runs the checks."""
+    result = run(cwd, "merge", "--quiet", "--no-edit", "--no-verify", commit)
+    files = git(cwd, "diff", "--name-only", "--diff-filter=U").splitlines()
+    if result.returncode != 0 and not files:
+        raise WorkbenchError(f"git merge failed: {(result.stderr or result.stdout).strip()[-300:]}")
+    return files
+
+
 def conflicts(cwd: Path, base: str) -> bool:
     """Whether HEAD conflicts with the base branch on the remote. An unexpected git failure is an error, not a "no"."""
-    git(cwd, "fetch", "--quiet", "origin", base)
-    result = run(cwd, "merge-tree", "--write-tree", "FETCH_HEAD", "HEAD")
+    result = run(cwd, "merge-tree", "--write-tree", fetch(cwd, base), "HEAD")
     if result.returncode not in (0, 1):
         raise WorkbenchError(
             f"git merge-tree failed ({result.returncode}): {(result.stderr or result.stdout).strip()[-300:]}"

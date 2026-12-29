@@ -67,7 +67,7 @@ class HashEmbedder:
 
 
 class FastEmbedder:
-    """fastembed (ONNX, CPU). The model downloads once (~65 MB) into the plugin's data dir."""
+    """fastembed (ONNX, CPU). The model downloads once (~65 MB) into ~/.claude/workbench/models."""
 
     # bge-small on lesson/task pairs (checked 2026-11-13): related 0.59-0.74, unrelated 0.33-0.50
     min_score, dim = 0.56, 384

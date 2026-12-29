@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
 import time
 from pathlib import Path
 
@@ -12,8 +11,9 @@ from workbench import config, gitops, memory
 from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
+from workbench.tasks import runs
 from workbench.tasks.check import Submission, submission_problems, with_evidence, work_problems
-from workbench.tasks.common import add_note, get, held, move, touch
+from workbench.tasks.common import add_note, branch_of, get, held, move, new_claim, touch
 from workbench.tasks.constants import DECISIONS, MAX_NOTE, MAX_PLAN, NEEDS_TEXT
 from workbench.tasks.read import ready_after, unfinished
 
@@ -35,15 +35,7 @@ def claim(store: Store, settings: Config, number: int, holder: str, worktree: st
             "$set": {
                 "status": "doing",
                 "updated": now,
-                "claim": {
-                    "kind": "work",
-                    "holder": holder,
-                    "worktree": worktree,
-                    "run": None,
-                    "token": secrets.token_hex(8),
-                    "at": now,
-                    "expires": now + settings.leases["work"] * 60,
-                },
+                "claim": new_claim("work", holder, worktree, settings.leases["work"]),
             },
             "$inc": {"rev": 1},
         },
@@ -65,6 +57,9 @@ def claim(store: Store, settings: Config, number: int, holder: str, worktree: st
 def link(store: Store, settings: Config, number: int, ticket: dict | None) -> str:
     """Tie a task to its ticket in another system, or untie it. A ticket belongs to one task at most."""
     task = get(store, settings.project, number)
+    old = task.get("tracker") or {}
+    if ticket and "posted" in old and (old["vendor"], old["key"]) == (ticket["vendor"], ticket["key"]):
+        ticket = {**ticket, "posted": old["posted"]}  # the same ticket again: remember what a run already posted there
     change = {"$set": {"tracker": ticket}} if ticket else {"$unset": {"tracker": ""}}
     try:
         store.collection("tasks").update_one({"_id": task["_id"]}, change)
@@ -96,7 +91,7 @@ def update(  # noqa: PLR0913, PLR0917
     met, unknown = with_evidence(task, criteria)
     if unknown:
         raise WorkbenchError(f"T{number} has no criterion {', '.join(unknown)}")
-    head, branch, said = gitops.head(cwd), gitops.branch(cwd) or task["branch"], []
+    head, branch, said = gitops.head(cwd), branch_of(task, cwd), []
     if checkpoint:
         gitops.push(cwd, branch, settings.base)
         said.append(f"pushed {branch}")
@@ -122,10 +117,14 @@ def update(  # noqa: PLR0913, PLR0917
     if action == "block":
         move(store, task, "blocked", token=token, blocked_reason=text.strip()[:MAX_NOTE])
         return "; ".join([f"T{number} is blocked until the user decides", *said])
+    if action == "release" and task["claim"]["run"]:
+        runs.release(store, task)
+        now = get(store, settings.project, number)["status"]
+        return "; ".join([f"T{number} is no longer yours, and now {now}; its notes are kept", *said])
     if action == "release":
         move(store, task, "todo", token=token, event="released")
         return "; ".join([f"T{number} is released; its branch and notes are kept", *said])
-    store.event(settings.project, action, number)
+    store.event(settings.project, action, number, task["claim"]["run"])
     return "; ".join([f"T{number}: {action} saved ({sum(c['met'] for c in met)} of {len(met)} criteria met)", *said])
 
 
@@ -137,7 +136,7 @@ def finish(  # noqa: PLR0913, PLR0917
     last = before.get("finished") if not before["claim"] and before["status"] in ("review", "ship", "done") else None
     if last and last["holder"] == holder:
         return last["result"]
-    task = held(store, settings, number, holder)
+    task = held(store, settings, number, holder, "work")
     met, unknown = with_evidence(task, submission.criteria)
     link_to_pr = {"pr_url": submission.pr_url} if submission.pr_url else {}
     task = touch(store, settings, task, criteria=met, **link_to_pr)
@@ -152,8 +151,8 @@ def finish(  # noqa: PLR0913, PLR0917
     result = _finished_message(store, task, target, lessons or "no lessons saved")
     summary = submission.summary.strip()
     finished = {"token": token, "holder": holder, "result": result, "summary": summary[:MAX_NOTE]}
-    move(store, task, target, token=token, event="finished", commit=head, finished=finished)
-    branch = gitops.branch(cwd) or task["branch"]
+    move(store, task, target, token=token, event="finished", commit=head, finished=finished, failed=None)
+    branch = branch_of(task, cwd)
     add_note(store, settings.project, number, "result", summary, branch=branch, commit=head)
     return result
 
@@ -167,7 +166,7 @@ def _finished_message(store: Store, task: dict, target: str, lessons: str) -> st
     if target == "done" and (unblocked := ready_after(store, task["project"], task["number"])):
         said.append("now ready: " + ", ".join(f"T{other['number']}" for other in unblocked))
     said.append(lessons)
-    if ticket := task.get("tracker"):
+    if (ticket := task.get("tracker")) and not task["claim"]["run"]:  # a run leaves tickets to others
         said.append(
             f"its ticket, {ticket['vendor']} {ticket['key']}, may need an update: see /workbench:ticket-updates"
         )
@@ -195,10 +194,10 @@ def decide(store: Store, settings: Config, number: int, decision: str, text: str
         raise WorkbenchError(f"T{number} is {task['status']}; {decision} is for tasks in {from_status}")
     if decision in NEEDS_TEXT and not text.strip():
         raise WorkbenchError(f"{decision} needs text: what should change?")
-    fields: dict = {"blocked_reason": None}
+    fields: dict = {"blocked_reason": None, "failed": None}
     if decision == "approve":
         fields["plan"] = {**task["plan"], "approved_at": time.time(), "approved_rev": task["plan"]["rev"]}
-    if decision == "send_back":
+    if decision in ("send_back", "unblock"):
         fields["review"] = {**task["review"], "rounds": 0}
     move(store, task, target, event=decision, **fields)
     if text.strip():

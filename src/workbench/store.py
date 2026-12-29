@@ -20,7 +20,7 @@ from pymongo.operations import SearchIndexModel
 from workbench.config import DAY, home
 from workbench.exceptions import WorkbenchError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 VECTOR_DIM = 384
 VECTOR_INDEXES = {
     "memories": ("memory_vec", ("project", "shared", "model", "kind")),
@@ -73,6 +73,10 @@ class Store:
             unique=True,
             partialFilterExpression={"tracker.key": {"$exists": True}},
         )
+        self.db.tasks.create_index(  # a run's worker slot is used once: see tasks/runs.py
+            "claim.slot", unique=True, partialFilterExpression={"claim.slot": {"$exists": True}}
+        )
+        self.db.runs.create_index("project", unique=True, partialFilterExpression={"active": True})
         self.db.notes.create_index([("project", ASCENDING), ("task", ASCENDING), ("at", ASCENDING)])
         self.db.memories.create_index([("project", ASCENDING), ("shared", ASCENDING)])
         self.db.events.create_index([("project", ASCENDING), ("run", ASCENDING), ("at", ASCENDING)])
@@ -122,6 +126,13 @@ class Store:
             {"_id": project}, {"$inc": {"last_task": count}}, upsert=True, return_document=True
         )
         return range(doc["last_task"] - count + 1, doc["last_task"] + 1)
+
+    def next_run(self, project: str) -> int:
+        """Reserve a number for a run."""
+        doc = self.collection("projects").find_one_and_update(
+            {"_id": project}, {"$inc": {"last_run": 1}}, upsert=True, return_document=True
+        )
+        return doc["last_run"]
 
     def event(self, project: str, event: str, task: int | None = None, run: str | None = None, **details: Any) -> None:
         """Record what happened, for later statistics. Events expire."""

@@ -48,8 +48,10 @@ def test_a_task_from_start_to_finish(repo, dbname):
             "task_update",
             "task_verify",
             "task_finish",
+            "task_review",
             "task_decide",
             "task_link",
+            "run",
             "remember",
             "search",
         }

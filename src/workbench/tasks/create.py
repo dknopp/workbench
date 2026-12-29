@@ -57,7 +57,7 @@ def add(store: Store, settings: Config, specs: list[dict], unattended: bool) -> 
                     {"id": f"c{i}", "text": c.strip(), "met": False, "evidence": None}
                     for i, c in enumerate((c for c in spec["criteria"] if c.strip()), 1)
                 ],
-                "depends_on": sorted({by_ref.get(doc) or parse(doc) for doc in spec["depends_on"]}),
+                "depends_on": sorted({by_ref.get(wanted) or parse(wanted) for wanted in spec["depends_on"]}),
                 "gates": gates,
                 "model": spec.get("model"),
                 "plan": {"text": None, "approved_at": None, "approved_rev": None, "rev": 0},

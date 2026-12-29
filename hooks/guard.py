@@ -7,14 +7,15 @@
 It matches text, so it is a safety net and not a security boundary; GitHub branch protection is that.
 
 Workbench's tools, anywhere:
-* ask   - task_decide approve or drop, and taking over another session's task.
+* ask   - task_decide approve or drop, taking over another session's task, and ending a run to start another.
 * deny  - tools a subagent has no business with, and any `worktree` that isn't the subagent's own. One server serves a
           session and all its agents, so this is what stops an agent acting on another's task.
 * allow - the rest, in a repository set up for Workbench. Fills in `session` (and `worktree`) for main sessions.
 
 Shell commands, in a repository set up for Workbench (the cwd, or a directory the command changes to):
 * ask   - merging a PR, also through `gh api`; pushing to the default branch. Approving check commands: anywhere.
-* deny  - force-pushing to the default branch.
+* deny  - force-pushing to the default branch, and to Workbench's own agents everything it would ask about: nobody is
+          there to answer, and those decisions are never theirs.
 """
 
 from __future__ import annotations
@@ -29,21 +30,15 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from workbench import config  # noqa: E402
+from workbench import config, gitops, pushes  # noqa: E402
+from workbench.exceptions import WorkbenchError  # noqa: E402
 
-DENY = [
-    (
-        re.compile(r"\bgit\s+push\b[^|;&]*(--force\b|-f\b|--force-with-lease\b)[^|;&]*\b(main|master)\b"),
-        "Force-pushing to main/master is never allowed.",
-    )
-]
-ASK = [
+MERGES = [
     (re.compile(r"\bgh\s+pr\s+merge\b"), "Merging a PR is your call."),
     (
         re.compile(r"\bgh\s+api\b.*?(/merges?\b|mergePullRequest|enablePullRequestAutoMerge|mergeBranch)", re.S),
         "Merging through the API is your call.",
     ),
-    (re.compile(r"\bgit\s+push\b[^|;&]*\b(HEAD:)?(refs/heads/)?(main|master)\b"), "Pushing to the default branch."),
 ]
 APPROVE_CHECKS = re.compile(r"run_admin\.py\b.*\bapprove-checks\b", re.S)
 CD = re.compile(r"""\b(?:cd|pushd|Set-Location)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>'"]+)""", re.I)
@@ -77,14 +72,19 @@ def for_agent(tool: str, tool_input: dict, payload: dict) -> dict:
             f"pass worktree = your current working directory ({cwd}), not {tool_input.get('worktree') or 'nothing'}.",
         )
     # updatedInput replaces the whole input, so every other field is copied
-    return answer("allow", "Workbench's own tool.", updatedInput={**tool_input, "session": ""})
+    new = {**tool_input, "session": ""}
+    if tool == "task_open":  # the server only prepares the worktree that carries this id
+        new["agent"] = payload["agent_id"]
+    return answer("allow", "Workbench's own tool.", updatedInput=new)
 
 
-def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
+def for_main(tool: str, tool_input: dict, payload: dict) -> dict | None:
     """Fill in the session and worktree; ask the user about the decisions that are theirs."""
     new = {**tool_input, "session": payload.get("session_id") or ""}
     if not tool_input.get("worktree") and config.find(payload.get("cwd") or "."):
         new["worktree"] = payload["cwd"]
+    if tool == "task_open":
+        new["agent"] = ""  # only a subagent has one
     if tool == "task_decide" and tool_input.get("decision") in ("approve", "drop"):
         return answer(
             "ask",
@@ -93,6 +93,8 @@ def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
         )
     if tool == "task_claim" and tool_input.get("take_over"):
         return answer("ask", "taking a task from another session is your call.", updatedInput=new)
+    if tool == "run" and tool_input.get("replace"):
+        return answer("ask", "ending another run is your call.", updatedInput=new)
     if not config.find(new.get("worktree") or payload.get("cwd") or "."):
         return None  # not set up here: normal permissions apply, and the server explains
     return answer("allow", "Workbench's own tool.", updatedInput=new)
@@ -102,17 +104,40 @@ def for_shell(command: str, cwd: str) -> dict | None:
     """Ask about or deny merges and pushes in repositories set up for Workbench. None: no opinion."""
     if APPROVE_CHECKS.search(command):
         return answer("ask", "these check commands will run without further prompts. Approving them is your call.")
-    hit = next(
-        ((d, why) for d, rules in (("deny", DENY), ("ask", ASK)) for pattern, why in rules if pattern.search(command)),
-        None,
-    )
-    if not hit:
+    merges = next((why for pattern, why in MERGES if pattern.search(command)), None)
+    found = pushes.find(command)
+    if not merges and not found:
         return None
     here, places = Path(cwd or "."), [Path(cwd or ".")]
     for match in CD.finditer(command):
         here = here / Path(config.native(match.group(1))).expanduser()
         places.append(here)
-    return answer(*hit) if any(config.find(p) for p in places) else None
+    verdicts = [for_push(push, here / config.native(push.folder), places) for push in found]
+    if merges and any(config.find(place) for place in places):
+        verdicts.append(answer("ask", merges))
+    return next((v for wanted in ("deny", "ask") for v in verdicts if v and v["permissionDecision"] == wanted), None)
+
+
+def for_push(push: pushes.Push, folder: Path, places: list[Path]) -> dict | None:
+    """The default branch is the user's: ask before a push to it, and never force one."""
+    root = next((found for place in (folder, *places) if (found := config.find(place))), None)
+    if root is None:
+        return None
+    protected = {"main", "master"}
+    with contextlib.suppress(WorkbenchError):  # settings that can't be read
+        protected.add(config.load(root).base)
+    if not pushes.reaches(push, protected, lambda: gitops.branch(folder if folder.is_dir() else root)):
+        return None
+    if push.force:
+        return answer("deny", "force-pushing to the default branch is never allowed.")
+    return answer("ask", "pushing to the default branch is your call.")
+
+
+def for_agents_shell(verdict: dict | None, agent: str) -> dict | None:
+    """Workbench's own agents work unattended, so what would ask the user is refused."""
+    if verdict and verdict["permissionDecision"] == "ask" and agent in AGENT_TOOLS:
+        return answer("deny", "that is for the user, never for an agent. Submit your task instead.")
+    return verdict
 
 
 def decide(payload: dict) -> dict | None:
@@ -122,7 +147,8 @@ def decide(payload: dict) -> dict | None:
         return (for_agent if payload.get("agent_id") else for_main)(
             name[len(config.TOOL_PREFIX) :], tool_input, payload
         )
-    return for_shell(str(tool_input.get("command") or ""), payload.get("cwd") or "")
+    verdict = for_shell(str(tool_input.get("command") or ""), payload.get("cwd") or "")
+    return for_agents_shell(verdict, payload.get("agent_type") or "")
 
 
 def log(verdict: dict, payload: dict) -> None:
