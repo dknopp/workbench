@@ -32,9 +32,9 @@ creates the database container `workbench-db`, a download of about 1.4 GB.
 | `/workbench:setup` | Database, `.workbench.toml`, and your approval of the check commands |
 | `/workbench:plan [topic]` | Turns a conversation into tasks with checkable criteria |
 | `/workbench:tickets [focus]` | Finds the project's issue trackers (GitHub Issues, Jira Cloud, Trac, Linear) and links tasks to tickets |
-| `/workbench:ticket-updates [task]` | Suggests ticket updates that match the work, and posts those you agree to |
+| `/workbench:ticket-updates [task]` | Suggests ticket updates that match the work, and posts those you agree to. In unattended runs they wait for `/workbench:review` |
 | `/workbench:start 3 8h` | Keeps 3 background workers busy with ready tasks for 8 hours. Also `wrap` (start nothing new) and `stop` |
-| `/workbench:review [task]` | Walks you through plans to approve, pull requests to ship and blocked tasks |
+| `/workbench:review [task]` | Walks you through plans to approve, pull requests to ship and blocked tasks, with their ticket updates |
 | `/workbench:ask [question]` | Answers from tasks, notes and lessons, with citations; without a question, the status |
 
 Otherwise just ask: "work on T3". A task is finished only when the tree is clean, the approved checks passed on that exact
@@ -74,6 +74,9 @@ review = 60
 
 [review]
 max_rounds = 2              # reviews that ask for changes before the task is blocked for you
+
+[tickets]
+auto_post = false           # true: set "in progress" and post pull request links without asking, signed as Claude's
 
 [memory]
 share = false               # recall lessons from, and offer them to, other projects that also set this

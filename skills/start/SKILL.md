@@ -30,7 +30,8 @@ their transcripts. Your context has to last the whole run, so write one short li
    that a crashed agent will only be noticed when another one finishes.
 4. Call `task_claim` with run=<run>. Start every entry of `dispatch` with the Agent tool, all in one message, in the
    background: `agent` is the subagent_type; pass description, model and prompt exactly as they are.
-5. Say in one line what is running, and end your turn.
+5. Post the `ticket_posts`, if there are any: see "Ticket posts".
+6. Say in one line what is running, and end your turn.
 
    **Hint:** if a2ui-server (its `a2ui:show` skill or `a2ui` tools) or another skill or tool for displaying things is
    available, first use it to show what is in flight, once all agents are started: each running task with its kind, what
@@ -47,12 +48,24 @@ and `ended` = its job code. Do the same however the agent ended: Workbench knows
 * `verdict` is `wrap`: nothing new starts. End your turn, and wait for the running agents.
 * `verdict` is `ended`: go to "End".
 
+## Ticket posts
+
+`task_claim` returns `ticket_posts` only if the project opted in to posting these without asking. After starting the agents,
+make each post, and nothing else on any ticket:
+
+* `status`: set the ticket to the tracker's own status or existing label for it. If it has none, skip it.
+* `comment`: post it as it is, with <user> replaced by the user's name in that tracker (`gh api user` for GitHub).
+
+Use what is installed for that tracker: its plugin, a connected MCP server, or its command-line tool. If a post fails, say so
+in one line and go on: `/workbench:review` picks it up.
+
 ## Wake-up
 
 > Workbench run <run>, wake-up. Call Workbench's `run` with action=status and run=<run>. Compare `running` with the agents
 > that still run in this session; their descriptions name the task. Then call `task_claim` with run=<run> and `ended` = the
 > job codes whose agent is gone, if any. Start every entry of `dispatch` as a background agent, with its agent as the
-> subagent_type and its description, model and prompt as they are. If nothing is dispatched and nothing is running, if the
+> subagent_type and its description, model and prompt as they are. Make the `ticket_posts`, if any: set that status, or post
+> that comment with <user> replaced by the user's name in the tracker. If nothing is dispatched and nothing is running, if the
 > verdict is ended, or if `minutes_left` is below -30: stop this run's agents, call `run` with action=end and run=<run>,
 > delete this wake-up, and show the summary. Otherwise say one short line.
 

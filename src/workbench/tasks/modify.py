@@ -163,7 +163,7 @@ def _finished_message(store: Store, task: dict, target: str, lessons: str) -> st
     if target == "done" and (unblocked := ready_after(store, task["project"], task["number"])):
         said.append("now ready: " + ", ".join(f"T{other['number']}" for other in unblocked))
     said.append(lessons)
-    if ticket := task.get("tracker"):
+    if (ticket := task.get("tracker")) and not task["claim"]["run"]:  # a run leaves tickets to others
         said.append(
             f"its ticket, {ticket['vendor']} {ticket['key']}, may need an update: see /workbench:ticket-updates"
         )

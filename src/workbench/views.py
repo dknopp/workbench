@@ -25,6 +25,18 @@ def ticket(task: dict) -> str:
     return " ".join(["ticket", link["vendor"], link["key"], link["url"]]).strip() if link else ""
 
 
+def _ticket_rule(settings: Config, task: dict) -> str:
+    """Who updates the task's ticket, for whoever has the task open."""
+    if task["claim"] and task["claim"]["run"]:
+        return "which others update: don't post to it, and don't name it in commits or the pull request"
+    asks = (
+        "status and pull request link without asking, the rest only after a yes"
+        if settings.ticket_posts
+        else "ask first"
+    )
+    return f"kept up to date with /workbench:ticket-updates ({asks})"
+
+
 def note_line(note: dict, limit: int = 1200) -> str:
     """A note in one line: kind, age, commit and text."""
     text = note["text"] if len(note["text"]) <= limit else note["text"][:limit] + "… (cut; use search for more)"
@@ -55,7 +67,7 @@ def brief(store: Store, settings: Config, task: dict) -> str:
     parts = [
         f"# {line(task)}\nBranch {task['branch']}; gates: {', '.join(g for g, on in task['gates'].items() if on) or 'none'}"
         + (f"; PR {task['pr_url']}" if task["pr_url"] else "")
-        + (f"; {ticket(task)}, kept up to date with /workbench:ticket-updates" if task.get("tracker") else "")
+        + (f"; {ticket(task)}, {_ticket_rule(settings, task)}" if task.get("tracker") else "")
     ]
     if task["blocked_reason"]:
         parts.append(f"BLOCKED: {task['blocked_reason']}")

@@ -485,3 +485,47 @@ def test_the_guard_asks_before_a_run_is_replaced(repo):
     assert decided() == "allow"
     assert decided(tool_input={"action": "start", "replace": True}) == "ask"
     assert decided(agent_id="a1", agent_type="workbench:worker") == "deny"
+
+
+# ------------------------------------------------------------------ ticket posts
+
+
+def linked(store, settings, number, key):
+    tasks.link(store, settings, number, {"vendor": "github", "key": key, "url": f"https://x/{key}"})
+
+
+def test_status_and_pull_request_link_are_handed_out_once(store, settings, repo, run):
+    settings.ticket_posts = True
+    add(store, settings, spec("One"), spec("No ticket"), unattended=True)
+    linked(store, settings, 1, "42")
+    answer = fill(store, settings, run)
+    ticket = {"vendor": "github", "key": "42", "url": "https://x/42"}
+    assert answer["ticket_posts"] == [{"task": "T1", "ticket": ticket, "status": "in progress"}]
+    assert "ticket_posts" not in fill(store, settings, run)
+    path, who, said = open_as(store, settings, repo, answer["dispatch"][0], "a1")
+    assert "don't post to it" in said
+    assert "ticket" not in do_work(store, settings, 1, path, who)
+    (post,) = fill(store, settings, run)["ticket_posts"]
+    assert post["comment"].startswith("Pull request: https://x/1\n") and "Claude on behalf of" in post["comment"]
+    assert "ticket_posts" not in fill(store, settings, run)
+
+
+def test_nothing_is_posted_unless_the_project_opted_in(store, settings, repo, run):
+    add(store, settings, unattended=True)
+    linked(store, settings, 1, "42")
+    assert "ticket_posts" not in fill(store, settings, run)
+    assert not tasks.get(store, P, 1)["tracker"].get("posted")
+    file = repo / config.CONFIG
+    text = file.read_text(encoding="utf-8")
+    for value, expected in (("true", True), ("false", False), ('"false"', False)):
+        file.write_text(f"{text}[tickets]\nauto_post = {value}\n", encoding="utf-8")
+        assert config.load(repo).ticket_posts is expected
+
+
+def test_only_tasks_of_this_run_are_posted(store, settings, run):
+    settings.ticket_posts = True
+    add(store, settings, spec("Interactive"))
+    linked(store, settings, 1, "42")
+    tasks.claim(store, settings, 1, "S9", "")
+    assert "without asking" in views.brief(store, settings, tasks.get(store, P, 1))
+    assert "ticket_posts" not in fill(store, settings, run)

@@ -15,6 +15,7 @@ from workbench import run_state
 from workbench.config import HOUR, Config, ago
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
+from workbench.tasks import tickets
 from workbench.tasks.common import expired, new_claim
 from workbench.tasks.jobs import give_up, hand_back
 from workbench.tasks.read import unfinished
@@ -123,7 +124,10 @@ def fill(store: Store, settings: Config, name: str, ended: list[str]) -> dict:
     if not run["active"]:  # another call ended the run meanwhile, perhaps before these claims were made
         _hand_back_all(store, run)
         jobs = []
-    return {"dispatch": [job.dispatch() for job in jobs], **status(store, run)}
+    answer = {"dispatch": [job.dispatch() for job in jobs], **status(store, run)}
+    if posts := tickets.due(store, settings, run["name"]):
+        answer["ticket_posts"] = posts
+    return answer
 
 
 def status(store: Store, run: dict) -> dict:
