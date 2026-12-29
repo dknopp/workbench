@@ -1,0 +1,9 @@
+{
+  "name": "workbench",
+  "displayName": "Workbench",
+  "version": "0.1.0",
+  "description": "A working memory for coding sessions: tasks with evidence, notes and lessons in a local database, shared by every Claude Code session on the machine.",
+  "author": {"name": "Dan Knopp"},
+  "license": "MIT",
+  "keywords": ["workflow", "memory", "tasks", "sessions"]
+}

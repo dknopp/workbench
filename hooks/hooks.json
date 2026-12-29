@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [{"type": "command", "command": "uv run --quiet --python-preference system --script \"${CLAUDE_PLUGIN_ROOT}/hooks/context.py\"", "timeout": 15}]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|mcp__terminal__run_in_terminal|mcp__plugin_workbench_workbench__.*",
+        "hooks": [{"type": "command", "command": "uv run --quiet --python-preference system --script \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"", "timeout": 10}]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{"type": "command", "command": "uv run --quiet --python-preference system --script \"${CLAUDE_PLUGIN_ROOT}/hooks/stopcheck.py\"", "timeout": 10}]
+      }
+    ]
+  }
+}

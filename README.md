@@ -1,0 +1,89 @@
+# Workbench
+
+A working memory for coding work, shared by every Claude Code session on this machine. A session starts knowing what is in
+progress, claims a task so that no other session takes it, records progress and evidence as it goes, and leaves lessons
+that later sessions find by meaning.
+
+MongoDB holds the state, a small MCP server enforces the rules, hooks make sure they are followed, and skills handle what
+needs judgment.
+
+**Status:** step 1 of 4, working memory. Not built yet: unattended runs with worker and reviewer agents (step 2), and
+automatic two-way sync with issue trackers (step 3); for now the ticket skills suggest updates.
+
+## Install
+
+You need [uv](https://docs.astral.sh/uv/), Git 2.38 or later, and Podman or Docker.
+
+```powershell
+claude plugin marketplace add C:\Users\dankn\projects\workbench
+```
+
+```powershell
+claude plugin install workbench@workbench
+```
+
+Then open a new session in a repository and type `/workbench:setup`. The first time, that
+creates the database container `workbench-db`, a download of about 1.4 GB.
+
+## Use
+
+| You type | It does |
+| --- | --- |
+| `/workbench:setup` | Database, `.workbench.toml`, and your approval of the check commands |
+| `/workbench:plan [topic]` | Turns a conversation into tasks with checkable criteria |
+| `/workbench:tickets [focus]` | Finds the project's issue trackers (GitHub Issues, Jira Cloud, Trac, Linear) and links tasks to tickets |
+| `/workbench:ticket-updates [task]` | Suggests ticket updates that match the work, and posts those you agree to |
+| `/workbench:ask [question]` | Answers from tasks, notes and lessons, with citations; without a question, the status |
+
+Otherwise just ask: "work on T3". A task is finished only when the tree is clean, the approved checks passed on that exact
+commit, every criterion has evidence, and there is a lesson or a reason for having none.
+
+**What always asks you:** approving a plan, dropping a task, taking a task over from another session, approving check
+commands, merging a PR and pushing to the default branch. The guard matches command text, so it is a safety net: turn on
+branch protection as well.
+
+## Settings
+
+`.workbench.toml`, read from the main checkout only. Everything but `repo` has a default.
+
+```toml
+[project]
+repo = "owner/name"
+base_branch = "main"
+
+[checks]
+commands = ["uv run pytest -q"]
+timeout_minutes = 20        # per command
+
+[gates]                     # defaults for tasks made for unattended runs; interactive tasks have none
+review = true
+ship = true
+approval = false
+
+[leases]
+work = 180                  # minutes until an idle claim can be taken by someone else
+
+[memory]
+share = false               # recall lessons from, and offer them to, other projects that also set this
+cap = 2000
+recall = 5
+recall_harness = 2
+dedupe = 0.88
+dedupe_harness = 0.85
+
+[stop_check]
+enabled = true
+every_minutes = 45
+```
+
+Local files are in `~/.claude/workbench`: the connection string, the embedding model, backups (daily when used, the latest
+seven are kept), and `guard.log`, which lists what the guard asked or refused.
+
+## Development
+
+```powershell
+uv run --python-preference system --group dev python -m pytest -q -n 6
+```
+
+Add `-m vector` instead of `-n 6` for the real vector search indexes. The tests need the local database running, and use
+throwaway databases in it. What was tried before building is in [docs/spikes.md](docs/spikes.md).

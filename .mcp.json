@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "workbench": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--python-preference", "system", "--script", "${CLAUDE_PLUGIN_ROOT}/src/run_mcp.py"],
+      "env": {"PYTHONUTF8": "1"},
+      "timeout": 7200000
+    }
+  }
+}

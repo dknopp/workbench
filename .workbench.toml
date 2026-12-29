@@ -1,0 +1,8 @@
+# Workbench settings for this repository.
+[project]
+repo = "dknopp/workbench"
+base_branch = "main"
+
+[checks]            # run by task_verify. After a change, /workbench:setup asks you to approve them again.
+commands = ["uv run --python-preference system --group dev python -m ruff check .", "uv run --python-preference system --group dev python -m pytest -q -n 6"]
+timeout_minutes = 20

@@ -1,0 +1,7 @@
+{
+  "name": "workbench",
+  "owner": {"name": "Dan Knopp"},
+  "plugins": [
+    {"name": "workbench", "source": "./", "description": "A working memory for coding sessions: tasks with evidence, notes and lessons in a local database."}
+  ]
+}

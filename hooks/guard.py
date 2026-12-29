@@ -1,0 +1,154 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""PreToolUse, for shell commands and Workbench's tools: keeps the user's decisions the user's, even in auto mode.
+
+It matches text, so it is a safety net and not a security boundary; GitHub branch protection is that.
+
+Workbench's tools, anywhere:
+* ask   - task_decide approve or drop, and taking over another session's task.
+* deny  - tools a subagent has no business with, and any `worktree` that isn't the subagent's own. One server serves a
+          session and all its agents, so this is what stops an agent acting on another's task.
+* allow - the rest, in a repository set up for Workbench. Fills in `session` (and `worktree`) for main sessions.
+
+Shell commands, in a repository set up for Workbench (the cwd, or a directory the command changes to):
+* ask   - merging a PR, also through `gh api`; pushing to the default branch. Approving check commands: anywhere.
+* deny  - force-pushing to the default branch.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from workbench import config  # noqa: E402
+
+DENY = [
+    (
+        re.compile(r"\bgit\s+push\b[^|;&]*(--force\b|-f\b|--force-with-lease\b)[^|;&]*\b(main|master)\b"),
+        "Force-pushing to main/master is never allowed.",
+    )
+]
+ASK = [
+    (re.compile(r"\bgh\s+pr\s+merge\b"), "Merging a PR is your call."),
+    (
+        re.compile(r"\bgh\s+api\b.*?(/merges?\b|mergePullRequest|enablePullRequestAutoMerge|mergeBranch)", re.S),
+        "Merging through the API is your call.",
+    ),
+    (re.compile(r"\bgit\s+push\b[^|;&]*\b(HEAD:)?(refs/heads/)?(main|master)\b"), "Pushing to the default branch."),
+]
+APPROVE_CHECKS = re.compile(r"run_admin\.py\b.*\bapprove-checks\b", re.S)
+CD = re.compile(r"""\b(?:cd|pushd|Set-Location)[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>'"]+)""", re.I)
+
+ANY_AGENT = {"remember", "search", "sync"}
+AGENT_TOOLS = {
+    "workbench:worker": ANY_AGENT | {"task_open", "task_update", "task_verify", "task_finish"},
+    "workbench:reviewer": ANY_AGENT | {"task_open", "task_update", "task_review"},
+}
+
+
+def answer(decision: str, reason: str, **more: Any) -> dict:
+    """A PreToolUse decision in Claude Code's format."""
+    return {"permissionDecision": decision, "permissionDecisionReason": f"workbench guard: {reason}", **more}
+
+
+def for_agent(tool: str, tool_input: dict, payload: dict) -> dict:
+    """Subagents get only their own tools, in their own checkout, and never a main session's identity."""
+    kind, cwd = payload.get("agent_type") or "", payload.get("cwd") or ""
+    if tool not in AGENT_TOOLS.get(kind, ANY_AGENT):
+        return answer("deny", f"{tool} is for the main session, not for this agent.")
+    if tool == "remember" and tool_input.get("remove"):
+        return answer("deny", "removing lessons is for the main session.")
+    if kind == "workbench:reviewer" and tool == "task_update" and tool_input.get("action") != "block":
+        return answer("deny", "a reviewer may only block a task.")
+    if tool.startswith("task_") and (
+        not tool_input.get("worktree") or config.norm(tool_input["worktree"]) != config.norm(cwd)
+    ):
+        return answer(
+            "deny",
+            f"pass worktree = your current working directory ({cwd}), not {tool_input.get('worktree') or 'nothing'}.",
+        )
+    # updatedInput replaces the whole input, so every other field is copied
+    return answer("allow", "Workbench's own tool.", updatedInput={**tool_input, "session": ""})
+
+
+def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
+    """Fill in the session and worktree; ask the user about the decisions that are theirs."""
+    new = {**tool_input, "session": payload.get("session_id") or ""}
+    if not tool_input.get("worktree") and config.find(payload.get("cwd") or "."):
+        new["worktree"] = payload["cwd"]
+    if tool == "task_decide" and tool_input.get("decision") in ("approve", "drop"):
+        return answer(
+            "ask",
+            f"{tool_input['decision']} T{str(tool_input.get('task')).upper().removeprefix('T')} is your call.",
+            updatedInput=new,
+        )
+    if tool == "task_claim" and tool_input.get("take_over"):
+        return answer("ask", "taking a task from another session is your call.", updatedInput=new)
+    if not config.find(new.get("worktree") or payload.get("cwd") or "."):
+        return None  # not set up here: normal permissions apply, and the server explains
+    return answer("allow", "Workbench's own tool.", updatedInput=new)
+
+
+def for_shell(command: str, cwd: str) -> dict | None:
+    """Ask about or deny merges and pushes in repositories set up for Workbench. None: no opinion."""
+    if APPROVE_CHECKS.search(command):
+        return answer("ask", "these check commands will run without further prompts. Approving them is your call.")
+    hit = next(
+        ((d, why) for d, rules in (("deny", DENY), ("ask", ASK)) for pattern, why in rules if pattern.search(command)),
+        None,
+    )
+    if not hit:
+        return None
+    here, places = Path(cwd or "."), [Path(cwd or ".")]
+    for match in CD.finditer(command):
+        here = here / Path(config.native(match.group(1))).expanduser()
+        places.append(here)
+    return answer(*hit) if any(config.find(p) for p in places) else None
+
+
+def decide(payload: dict) -> dict | None:
+    """The decision for one tool call, or None to leave it to the normal permissions."""
+    name, tool_input = payload.get("tool_name") or "", payload.get("tool_input") or {}
+    if name.startswith(config.TOOL_PREFIX):
+        return (for_agent if payload.get("agent_id") else for_main)(
+            name[len(config.TOOL_PREFIX) :], tool_input, payload
+        )
+    return for_shell(str(tool_input.get("command") or ""), payload.get("cwd") or "")
+
+
+def log(verdict: dict, payload: dict) -> None:
+    """Asks and denials are kept in ~/.claude/workbench/guard.log, so the gates can be checked afterwards."""
+    with contextlib.suppress(OSError):
+        config.home().mkdir(parents=True, exist_ok=True)
+        record = {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "tool": payload.get("tool_name"),
+            "agent": payload.get("agent_type") or "",
+            "decision": verdict["permissionDecision"],
+            "reason": verdict["permissionDecisionReason"],
+        }
+        with (config.home() / "guard.log").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record) + "\n")
+
+
+def main() -> None:
+    """Answer the tool call described on stdin."""
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+    if verdict := decide(payload):
+        if verdict.get("permissionDecision") in ("ask", "deny"):
+            log(verdict, payload)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **verdict}}))  # noqa: T201 - stdout is the hook's answer
+
+
+if __name__ == "__main__":
+    with contextlib.suppress(Exception):
+        main()
