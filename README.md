@@ -4,15 +4,20 @@ A working memory for coding work, shared by every Claude Code session on this ma
 progress, claims a task so that no other session takes it, records progress and evidence as it goes, and leaves lessons
 that later sessions find by meaning.
 
+It can also work through tasks on its own, with several background workers that each end in a pull request, and it helps keep
+your tickets in GitHub Issues, Jira Cloud, Linear or Trac in line with the work.
+
 MongoDB holds the state, a small MCP server enforces the rules, hooks make sure they are followed, and skills handle what
 needs judgment.
 
-**Status:** working memory and unattended runs are built; unattended runs have only had short live runs so far. Not built yet:
-automatic two-way sync with issue trackers; for now the ticket skills suggest updates.
+**Status:** working memory, unattended runs and the ticket skills are built. Unattended runs have only had short live runs so
+far. Tickets don't sync by themselves in both directions: Claude suggests the updates, and you agree to them.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), Git 2.38 or later, and Podman or Docker. So far it has only been used on Windows 11.
+You need [uv](https://docs.astral.sh/uv/), Git 2.38 or later, and Podman or Docker. Unattended runs
+also need a way to open pull requests, such as the [GitHub CLI](https://cli.github.com/), signed in. So far Workbench has only
+been used on Windows 11, with GitHub.
 
 ```powershell
 claude plugin marketplace add dknopp/workbench
@@ -22,18 +27,19 @@ claude plugin marketplace add dknopp/workbench
 claude plugin install workbench@workbench
 ```
 
-Then open a new session in a repository and type `/workbench:setup`. The first time, that
-creates the database container `workbench-db`, a download of about 1.4 GB.
+Then open a new session in a repository and type `/workbench:setup`. The first time, that creates the database container
+`workbench-db`, a download of about 1.4 GB. The first search or saved lesson downloads a small model (about 65 MB) that finds
+text by meaning. It runs on your computer.
 
 ## Use
 
 | You type | It does |
 | --- | --- |
-| `/workbench:setup` | Database, `.workbench.toml`, and your approval of the check commands |
+| `/workbench:setup` | Checks uv and Python, starts the database, writes `.workbench.toml`, and asks you to approve the check commands |
 | `/workbench:plan [topic]` | Turns a conversation into tasks with checkable criteria |
-| `/workbench:tickets [focus]` | Finds the project's issue trackers (GitHub Issues, Jira Cloud, Trac, Linear) and links tasks to tickets |
-| `/workbench:ticket-updates [task]` | Suggests ticket updates that match the work, and posts those you agree to. In unattended runs they wait for `/workbench:review` |
-| `/workbench:start 3 8h` | Keeps 3 background workers busy with ready tasks for 8 hours. Also `wrap` (start nothing new) and `stop`. With a display such as [a2ui-server](https://github.com/dknopp/a2ui-server), it shows the run as a task board |
+| `/workbench:tickets [focus]` | Finds the project's issue trackers and links tasks to their tickets: see [Tickets](#tickets) |
+| `/workbench:ticket-updates [task]` | Suggests ticket updates that match the work, and posts those you agree to |
+| `/workbench:start 3 8h [name]` | Keeps 3 background workers busy with ready tasks for 8 hours. Also `wrap` (start nothing new) and `stop`. With a display such as [a2ui-server](https://github.com/dknopp/a2ui-server), it shows the run as a task board |
 | `/workbench:review [task]` | Walks you through plans to approve, pull requests to ship and blocked tasks, with their ticket updates |
 | `/workbench:ask [question]` | Answers from tasks, notes and lessons, with citations; without a question, the status |
 
@@ -49,6 +55,26 @@ one. Start it in a session opened in the repository, in auto mode, and leave the
 **What always asks you:** approving a plan, dropping a task, taking a task over from another session, ending a run to start
 another, approving check commands, merging a PR and pushing to the default branch. The guard matches command text, so it is
 a safety net: turn on branch protection as well.
+
+## Tickets
+
+Two skills keep the tickets that other people read in line with the work. They are written for GitHub Issues, Jira Cloud, Linear
+and Trac, and can use other trackers too. So far they have only been tried with GitHub Issues.
+
+1. **Link:** `/workbench:tickets` finds the trackers your project uses, reads the open tickets, and suggests which task belongs
+   to which. It changes nothing in the tracker. Tickets without a task can be planned with `/workbench:plan`.
+2. **Update:** when a linked task is claimed, gets a pull request, is blocked, done or dropped, Claude suggests the smallest
+   useful update: a status, a comment with the result or an open question, or closing the ticket. You can also ask for it with
+   `/workbench:ticket-updates`.
+
+Workbench has no connection to a tracker of its own and never asks for a password or token. It uses what you already have:
+the tracker's plugin or MCP server, or a command-line tool such as `gh`. Without any of those, it writes the update for you to
+paste.
+
+**Nothing is posted until you agree to the text**, and each comment says that Claude posted it on your behalf. The one exception
+is `auto_post` (see [Settings](#settings)): with it, the "in progress" status and pull request links go out without asking.
+During unattended runs all other updates wait for `/workbench:review`, where one answer settles the task and its ticket.
+The setting is in `.workbench.toml`, so if you commit that file, it applies to everyone who uses Workbench on the repository.
 
 ## Settings
 
