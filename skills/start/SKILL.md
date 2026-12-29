@@ -32,6 +32,11 @@ their transcripts. Your context has to last the whole run, so write one short li
    background: `agent` is the subagent_type; pass description, model and prompt exactly as they are.
 5. Say in one line what is running, and end your turn.
 
+   **Hint:** if a2ui-server (its `a2ui:show` skill or `a2ui` tools) or another skill or tool for displaying things is
+   available, first use it to show what is in flight, once all agents are started: each running task with its kind, what
+   waits for what, and when the run ends. Give the user the link. When an agent finishes, update that page with one small
+   change, and don't wait for actions on it.
+
 ## When an agent finishes
 
 In one message, call `run` with action=usage and its job code and tokens (from the notification), and `task_claim` with the run

@@ -9,9 +9,23 @@ disable-model-invocation: true
 
 Task (may be empty): `$ARGUMENTS`
 
-Call `search` without a query. If nothing is in `ship`, `approval` or `blocked`, say so and stop. Otherwise say how many there
-are of each, and go through them one at a time in the order below, or only the task that was named. For each one, call
-`task_open`, show the user the short version, and wait for their decision. Record only what they decide, with `task_decide`.
+## Start with a summary
+
+Call `search` without a query. If nothing is in `ship`, `approval` or `blocked`, say so in one line and stop. Otherwise open
+with a summary: how many there are of each, then one line per task with its number, its title and what the user has to do,
+in the order below.
+
+**Hint:** if a2ui-server (its `a2ui:show` skill or `a2ui` tools) or another skill or tool for displaying things is available,
+use it to show everything that needs review at a glance, and give the user the link. Keep the summary in the chat to the
+counts then. Without one, write the summary in the chat.
+
+## Walk through them
+
+Go through the tasks one at a time in the order below, or only the task that was named. For each one, call `task_open`, show
+the user the short version, and wait for their decision. Record only what they decide, with `task_decide`.
+
+**Hint:** with such a display, show each task in a panel of its own as the user gets to it, on the same page as the overview:
+what it is, what they have to decide, and what they need to know for that. Update the overview after each decision.
 
 1. **Ship:** pull requests, first those that other tasks wait for.
    * Show what changed and why, the evidence for each criterion, what the review said, and the state of the pull request's
