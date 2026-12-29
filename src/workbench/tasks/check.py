@@ -10,7 +10,7 @@ from workbench import gitops, memory
 from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
-from workbench.tasks.common import held, touch
+from workbench.tasks.common import branch_of, held, touch
 
 
 def with_evidence(task: dict, results: list[dict]) -> tuple[list[dict], list[str]]:
@@ -39,7 +39,7 @@ def checks_problem(store: Store, settings: Config) -> str | None:
 
 def verify(store: Store, settings: Config, number: int, holder: str, cwd: Path) -> str:
     """Run the approved checks on a clean commit and record the result, so the evidence belongs to that commit."""
-    task = held(store, settings, number, holder)
+    task = held(store, settings, number, holder, "work")
     if why := checks_problem(store, settings):
         raise WorkbenchError(why)
     if files := gitops.dirty(cwd):
@@ -66,7 +66,8 @@ def verify(store: Store, settings: Config, number: int, holder: str, cwd: Path) 
             "at": time.time(),
         },
     )
-    store.event(settings.project, "verified", number, passed=not failed, seconds=sum(r["seconds"] for r in results))
+    seconds = sum(r["seconds"] for r in results)
+    store.event(settings.project, "verified", number, task["claim"]["run"], passed=not failed, seconds=seconds)
     if not failed:
         return f"passed on {head[:7]}: " + (
             "; ".join(f"{r['command']} ({r['seconds']} s)" for r in results) or "no check commands are configured"
@@ -137,11 +138,13 @@ def work_problems(store: Store, settings: Config, task: dict, cwd: Path, head: s
 
 def ship_problems(settings: Config, task: dict, cwd: Path, head: str) -> list[str]:
     """What still keeps the work from being a pull request that the user can merge."""
-    found, branch = [], gitops.branch(cwd) or task["branch"]
+    found, branch = [], branch_of(task, cwd)
     if not task["pr_url"]:
         found.append("no pr_url: open a pull request")
     if gitops.remote_head(cwd, branch) != head:
         found.append(f"the pushed branch {branch} isn't at HEAD: call task_update with checkpoint=true")
     if gitops.conflicts(cwd, settings.base):
-        found.append(f"the branch conflicts with {settings.base}: merge it in, resolve, commit and verify again")
+        found.append(
+            f"the branch conflicts with {settings.base}: fetch it, merge it in, resolve, commit and verify again"
+        )
     return found

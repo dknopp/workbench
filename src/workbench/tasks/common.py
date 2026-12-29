@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import secrets
 import time
+from pathlib import Path
 from typing import Any
 
-from workbench import memory
+from workbench import gitops, memory
 from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
@@ -34,8 +36,28 @@ def expired(task: dict) -> bool:
     return bool(task.get("claim")) and task["claim"]["expires"] < time.time()
 
 
-def held(store: Store, settings: Config, number: int, holder: str) -> dict:
-    """The task, if this caller holds it. Also renews the claim."""
+def new_claim(kind: str, holder: str, worktree: str, minutes: float, run: str | None = None) -> dict:
+    """A claim that starts now. kind: work or review."""
+    now = time.time()
+    return {
+        "kind": kind,
+        "holder": holder,
+        "worktree": worktree,
+        "run": run,
+        "token": secrets.token_hex(8),
+        "at": now,
+        "expires": now + minutes * 60,
+    }
+
+
+def branch_of(task: dict, cwd: Path) -> str:
+    """The branch that holds the task's work. An agent's worktree has a local branch of its own, so a run's jobs always use
+    the task's."""
+    return task["branch"] if task["claim"]["run"] else gitops.branch(cwd) or task["branch"]
+
+
+def held(store: Store, settings: Config, number: int, holder: str, kind: str = "") -> dict:
+    """The task, if this caller holds it, and for this kind of work if one is given. Also renews the claim."""
     task = get(store, settings.project, number)
     if not task["claim"] or task["claim"]["holder"] != holder:
         raise WorkbenchError(
@@ -43,6 +65,8 @@ def held(store: Store, settings: Config, number: int, holder: str) -> dict:
             + (", claimed by someone else" if task["claim"] else "")
             + "). Call task_claim first."
         )
+    if kind and task["claim"]["kind"] != kind:
+        raise WorkbenchError(f"your claim on T{number} is for {task['claim']['kind']}, not {kind}")
     return touch(store, settings, task)
 
 

@@ -6,6 +6,7 @@ from workbench import memory, tasks
 from workbench.config import Config, ago
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
+from workbench.tasks.review import lines as finding_lines
 
 MAX_BRIEF = 24000  # characters
 
@@ -32,6 +33,17 @@ def note_line(note: dict, limit: int = 1200) -> str:
     )
 
 
+def returned(task: dict) -> str:
+    """The findings of the latest review if it asked for changes, or ""."""
+    last = task["review"]["last"]
+    if not last or last["verdict"] != "changes":
+        return ""
+    return (
+        f"## Review of {last['commit'][:7]}: changes asked. Fix these first\n{last['summary'][:1000]}\n"
+        + finding_lines(last["findings"])[:5000]
+    )
+
+
 def brief(store: Store, settings: Config, task: dict) -> str:
     """Everything needed to work on one task, within about 6,000 tokens."""
     number, plan = task["number"], task["plan"]
@@ -47,6 +59,7 @@ def brief(store: Store, settings: Config, task: dict) -> str:
     ]
     if task["blocked_reason"]:
         parts.append(f"BLOCKED: {task['blocked_reason']}")
+    parts.append(returned(task))
     if task["depends_on"]:
         left = tasks.unfinished(store, settings.project, task["depends_on"])
         parts.append("Depends on " + ", ".join(f"T{d}{' (not done)' if d in left else ''}" for d in task["depends_on"]))

@@ -99,7 +99,7 @@ def test_gate_defaults(store, settings):
     (plain,) = add(store, settings)
     (gated,) = add(store, settings, spec(gates={"approval": True}), unattended=True)
     assert tasks.get(store, P, plain)["gates"] == {"approval": False, "review": False, "ship": False}
-    assert tasks.get(store, P, gated)["gates"] == {"approval": True, "review": True, "ship": True}
+    assert tasks.get(store, P, gated)["gates"] == {"approval": True, "review": False, "ship": True}
 
 
 # ------------------------------------------------------------------ transitions

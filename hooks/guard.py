@@ -77,7 +77,10 @@ def for_agent(tool: str, tool_input: dict, payload: dict) -> dict:
             f"pass worktree = your current working directory ({cwd}), not {tool_input.get('worktree') or 'nothing'}.",
         )
     # updatedInput replaces the whole input, so every other field is copied
-    return answer("allow", "Workbench's own tool.", updatedInput={**tool_input, "session": ""})
+    new = {**tool_input, "session": ""}
+    if tool == "task_open":  # the server only prepares the worktree that carries this id
+        new["agent"] = payload["agent_id"]
+    return answer("allow", "Workbench's own tool.", updatedInput=new)
 
 
 def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
@@ -85,6 +88,8 @@ def for_main(tool: str, tool_input: dict, payload: dict) -> dict:
     new = {**tool_input, "session": payload.get("session_id") or ""}
     if not tool_input.get("worktree") and config.find(payload.get("cwd") or "."):
         new["worktree"] = payload["cwd"]
+    if tool == "task_open":
+        new["agent"] = ""  # only a subagent has one
     if tool == "task_decide" and tool_input.get("decision") in ("approve", "drop"):
         return answer(
             "ask",

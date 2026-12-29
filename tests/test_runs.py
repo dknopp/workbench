@@ -1,0 +1,350 @@
+"""Unattended runs: handing out jobs, an agent's life with one, and reviews."""
+
+from __future__ import annotations
+
+import json
+import multiprocessing
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import guard
+import pytest
+from conftest import URI, commit, git
+from test_server import talk
+from test_tasks import P, add, approve_checks, finish, force, spec
+from test_worktrees import agent_worktree
+
+from workbench import config, tasks, views
+from workbench.exceptions import WorkbenchError
+from workbench.store import Store
+
+RISKY = {"review": True}
+
+
+@pytest.fixture
+def run(store, settings):
+    approve_checks(store, settings)
+    return tasks.begin(store, settings, "S1", 2, 1)["name"]
+
+
+def fill(store, settings, run, *ended):
+    return tasks.fill(store, settings, run, list(ended))
+
+
+def started(answer) -> list[str]:
+    return [job["task"] for job in answer["dispatch"]]
+
+
+def open_as(store, settings, repo, job, agent) -> tuple[Path, str, str]:
+    """An agent starts: its worktree, the name it holds the claim under, and what it is told."""
+    path = agent_worktree(repo, agent)
+    task, said = tasks.open_job(store, settings, int(job["task"][1:]), job["job"], path, config.norm(path), agent)
+    return path, config.norm(path), said + "\n" + views.brief(store, settings, task)
+
+
+def do_work(store, settings, number, path, who, text="work\n"):  # noqa: PLR0913, PLR0917
+    """A worker's whole job, up to task_finish."""
+    (path / "b.txt").write_text(text)
+    commit(path)
+    tasks.update(store, settings, number, who, path, "progress", "did it", [], True)
+    tasks.verify(store, settings, number, who, path)
+    return finish(store, settings, number, path, who, pr_url="https://x/1")
+
+
+def give_review(store, settings, number, path, who, verdict="pass", findings=()):  # noqa: PLR0913, PLR0917
+    return tasks.review(store, settings, number, who, path, tasks.Review(verdict, "looked at it", list(findings)))
+
+
+MAJOR = {"severity": "major", "where": "b.txt:1", "text": "it breaks on empty input"}
+MINOR = {"severity": "minor", "where": "", "text": "a clearer name"}
+
+
+# ------------------------------------------------------------------ handing out jobs
+
+
+def test_free_slots_are_filled_and_the_rest_waits(store, settings, run):
+    add(
+        store,
+        settings,
+        spec("a", ref="a"),
+        spec("b"),
+        spec("c", priority=1),
+        spec("d", depends_on=["a"]),
+        unattended=True,
+    )
+    add(store, settings, spec("by hand"))
+    answer = fill(store, settings, run)
+    assert answer["verdict"] == "ok" and started(answer) == ["T3", "T1"]
+    assert answer["running"] == ["T1 (work)", "T3 (work)"]
+    assert answer["waiting"] == {
+        "for a free worker": ["T2"],
+        "for other tasks": ["T4"],
+        "not for runs, no ship gate": ["T5"],
+    }
+    job = answer["dispatch"][0]
+    assert job["agent"] == "workbench:worker" and job["model"] == "sonnet" and job["job"] in job["prompt"]
+    assert started(fill(store, settings, run)) == []
+
+
+def test_reviews_come_first_then_returned_work_then_new(store, settings, run):
+    new, returned, planned, review = add(store, settings, *[spec(t) for t in "abcd"], unattended=True)
+    store.collection("tasks").update_one({"number": returned}, {"$set": {"commit": "abc"}})
+    store.collection("tasks").update_one({"number": planned}, {"$set": {"plan.approved_rev": 1}})
+    force(store, review, "review", claim=False)
+    answer = fill(store, settings, run)
+    assert started(answer) == [f"T{review}", f"T{returned}"]
+    assert answer["dispatch"][0]["agent"] == "workbench:reviewer"
+    assert tasks.get(store, P, review)["status"] == "review"
+    assert answer["waiting"]["for a free worker"] == [f"T{planned}", f"T{new}"]
+
+
+def test_nothing_starts_after_the_time_limit(store, settings, run):
+    add(store, settings, unattended=True)
+    for change, verdict in (({"ends": time.time() - 1}, "wrap"), ({"active": False}, "ended")):
+        store.collection("runs").update_one({}, {"$set": change})
+        answer = fill(store, settings, run)
+        assert answer["verdict"] == verdict and not answer["dispatch"]
+
+
+def test_a_project_has_one_active_run(store, settings, run):
+    with pytest.raises(WorkbenchError, match="already has an active run"):
+        tasks.begin(store, settings, "S2", 1, 1)
+    store.collection("runs").update_one({}, {"$set": {"active": False}})
+    assert tasks.begin(store, settings, "S2", 1, 1)["name"] != run
+    with pytest.raises(WorkbenchError, match="no run R9"):
+        fill(store, settings, "R9")
+
+
+def test_a_run_leaves_an_idle_sessions_task_alone(store, settings, run):
+    (number,) = add(store, settings, unattended=True)
+    tasks.claim(store, settings, number, "A", "")
+    store.collection("tasks").update_one({}, {"$set": {"claim.expires": 0}})
+    assert not started(fill(store, settings, run))
+    store.collection("tasks").update_one({}, {"$set": {"claim.run": "R0"}})  # left over from an earlier run
+    assert started(fill(store, settings, run)) == ["T1"]
+
+
+WORKERS, ROUNDS = 3, 8
+
+
+def _churn(uri, db, root, start, out):
+    """Fill the run, note how many jobs run, end one's own jobs, again and again."""
+    store, settings, most, jobs = Store(uri, db), config.load(root), 0, 0
+    store.collection("tasks")
+    start.wait()
+    for _ in range(ROUNDS):
+        mine = tasks.fill(store, settings, "R1", [])["dispatch"]
+        most = max(most, store.collection("tasks").count_documents({"claim.run": "R1"}))
+        jobs += len(mine)
+        time.sleep(0.02)
+        for job in mine:
+            store.collection("tasks").update_one(
+                {"claim.token": job["job"]}, {"$set": {"status": "ship", "claim": None}}
+            )
+    out.put((most, jobs))
+
+
+def test_parallel_processes_never_exceed_the_workers(store, settings, dbname, repo):
+    numbers = add(store, settings, *[spec(f"t{i}") for i in range(60)], unattended=True)
+    for number in numbers[:10]:
+        force(store, number, "review", claim=False)
+    tasks.begin(store, settings, "S1", WORKERS, 1)
+    ctx = multiprocessing.get_context("spawn")
+    start, out = ctx.Event(), ctx.Queue()
+    processes = [ctx.Process(target=_churn, args=(URI, dbname, repo, start, out)) for _ in range(5)]
+    for process in processes:
+        process.start()
+    time.sleep(3)
+    start.set()
+    results = [out.get(timeout=60) for _ in processes]
+    for process in processes:
+        process.join()
+    assert max(most for most, _ in results) == WORKERS
+    handed_out = sum(jobs for _, jobs in results)
+    assert handed_out > WORKERS
+    assert handed_out == store.collection("events").count_documents({"event": "claimed", "run": "R1"})
+    assert handed_out == store.collection("tasks").count_documents({"status": "ship"})  # none was handed out twice
+
+
+# ------------------------------------------------------------------ an agent and its job
+
+
+def test_only_the_agent_with_the_code_gets_the_job(store, settings, repo, run):
+    add(store, settings, spec("a"), spec("b"), unattended=True)
+    one, two = fill(store, settings, run)["dispatch"]
+    with pytest.raises(WorkbenchError, match="isn't your job"):
+        open_as(store, settings, repo, {**one, "job": two["job"]}, "a1")
+    path, who, _ = open_as(store, settings, repo, one, "a2")
+    with pytest.raises(WorkbenchError, match="another agent already"):
+        open_as(store, settings, repo, one, "a3")
+    with pytest.raises(WorkbenchError, match="don't hold T2"):
+        tasks.update(store, settings, 2, who, path, "progress", "x", [], False)
+
+
+def test_a_session_can_not_use_a_job_code_on_the_users_checkout(store, settings, repo, run):
+    add(store, settings, unattended=True)
+    (job,) = fill(store, settings, run)["dispatch"]
+    with pytest.raises(WorkbenchError, match="not an agent's worktree"):
+        tasks.open_job(store, settings, 1, job["job"], repo, "S1", "")
+    assert tasks.get(store, P, 1)["claim"]["holder"] == ""
+
+
+def test_opening_again_never_resets_the_work(store, settings, repo, run):
+    add(store, settings, unattended=True)
+    (job,) = fill(store, settings, run)["dispatch"]
+    path, who, _ = open_as(store, settings, repo, job, "a1")
+    (path / "b.txt").write_text("half\n")
+    _, said = tasks.open_job(store, settings, 1, job["job"], path, who, "a1")
+    assert not said and (path / "b.txt").read_text() == "half\n"
+
+
+def test_worktrees_are_prepared_at_the_same_time(store, settings, repo, run):
+    count = 6
+    store.collection("runs").update_one({}, {"$set": {"workers": count}})
+    add(store, settings, *[spec(f"t{i}") for i in range(count)], unattended=True)
+    jobs = fill(store, settings, run)["dispatch"]
+    paths = [agent_worktree(repo, f"a{i}") for i in range(count)]
+
+    def start(index: int) -> str:
+        path, job = paths[index], jobs[index]
+        number, agent = int(job["task"][1:]), f"a{index}"
+        return tasks.open_job(store, settings, number, job["job"], path, config.norm(path), agent)[1]
+
+    with ThreadPoolExecutor(count) as pool:
+        assert all("newest origin/main" in said for said in pool.map(start, range(count)))
+
+
+def test_a_killed_worker_is_replaced_and_its_checkpoint_kept(store, settings, repo, run):
+    add(store, settings, unattended=True)
+    (first,) = fill(store, settings, run)["dispatch"]
+    path, who, _ = open_as(store, settings, repo, first, "a1")
+    (path / "b.txt").write_text("half\n")
+    commit(path)
+    assert "pushed wb/T1" in tasks.update(store, settings, 1, who, path, "progress", "half way", [], True)
+    (second,) = fill(store, settings, run, first["job"])["dispatch"]
+    path, _, said = open_as(store, settings, repo, second, "a2")
+    assert (path / "b.txt").read_text() == "half\n" and "half way" in said and "earlier work from wb/T1" in said
+    with pytest.raises(WorkbenchError, match="don't hold"):
+        tasks.update(store, settings, 1, who, path, "progress", "still here", [], False)
+    assert not fill(store, settings, run, second["job"])["dispatch"]
+    task = tasks.get(store, P, 1)
+    assert task["status"] == "blocked" and "2 agents in a row" in task["blocked_reason"]
+
+
+def test_a_silent_job_is_given_up_when_its_claim_runs_out(store, settings, run):
+    add(store, settings, unattended=True)
+    (first,) = fill(store, settings, run)["dispatch"]
+    store.collection("tasks").update_one({}, {"$set": {"claim.expires": 0}})
+    (second,) = fill(store, settings, run)["dispatch"]
+    assert second["job"] != first["job"]
+
+
+# ------------------------------------------------------------------ reviews
+
+
+def test_work_goes_through_review_and_back(store, settings, repo, run):
+    add(store, settings, spec(gates=RISKY), unattended=True)
+    (work,) = fill(store, settings, run)["dispatch"]
+    path, who, _ = open_as(store, settings, repo, work, "a1")
+    assert "waiting for review" in do_work(store, settings, 1, path, who)
+    # the worker's end is reported only after its review has started: that must not end the review
+    (review,) = fill(store, settings, run)["dispatch"]
+    assert not fill(store, settings, run, work["job"])["dispatch"]
+    checkout, reviewer, _ = open_as(store, settings, repo, review, "b1")
+    assert git(checkout, "rev-parse", "HEAD") == git(path, "rev-parse", "HEAD")
+    with pytest.raises(WorkbenchError, match="is for review, not work"):
+        finish(store, settings, 1, checkout, reviewer)
+    assert "it is now todo" in give_review(store, settings, 1, checkout, reviewer, "changes", [MAJOR])
+
+    (again,) = fill(store, settings, run)["dispatch"]
+    path, who, said = open_as(store, settings, repo, again, "a2")
+    assert "major, b.txt:1: it breaks on empty input" in said and (path / "b.txt").exists()
+    do_work(store, settings, 1, path, who, "better\n")
+    (review,) = fill(store, settings, run)["dispatch"]
+    checkout, reviewer, _ = open_as(store, settings, repo, review, "b2")
+    assert "it is now ship" in give_review(store, settings, 1, checkout, reviewer, "pass", [MINOR])
+    assert "changes asked" not in views.brief(store, settings, tasks.get(store, P, 1))
+    events = store.collection("events").distinct("event", {"run": run})
+    assert {"claimed", "progress", "verified", "finished", "reviewed"} <= set(events)
+
+
+@pytest.fixture
+def under_review(store, settings, repo, run):
+    """A task whose reviewer has just opened it: the reviewer's checkout and name."""
+    add(store, settings, spec(gates=RISKY), unattended=True)
+    (work,) = fill(store, settings, run)["dispatch"]
+    path, who, _ = open_as(store, settings, repo, work, "a1")
+    do_work(store, settings, 1, path, who)
+    (review,) = fill(store, settings, run)["dispatch"]
+    return open_as(store, settings, repo, review, "b1")[:2]
+
+
+@pytest.mark.parametrize(
+    "verdict, findings, why",
+    [
+        ("changes", [], "at least one blocker or major"),
+        ("changes", [MINOR], "at least one blocker or major"),
+        ("changes", [{**MAJOR, "where": "b.txt"}], "path:line"),
+        ("pass", [MAJOR], "can't have blocker or major"),
+    ],
+)
+def test_a_review_must_make_sense(store, settings, under_review, verdict, findings, why):  # noqa: PLR0913, PLR0917
+    with pytest.raises(WorkbenchError, match=why):
+        give_review(store, settings, 1, *under_review, verdict, findings)
+    assert tasks.get(store, P, 1)["status"] == "review"
+
+
+def test_a_review_counts_only_for_the_head_of_the_branch(store, settings, under_review):
+    path, who = under_review
+    old = git(path, "rev-parse", "HEAD")
+    (path / "b.txt").write_text("pushed meanwhile\n")
+    commit(path)
+    git(path, "push", "-q", "origin", "HEAD:wb/T1")
+    with pytest.raises(WorkbenchError, match="checks never ran"):
+        give_review(store, settings, 1, path, who)
+    git(path, "checkout", "-q", old)
+    with pytest.raises(WorkbenchError, match="isn't the head of wb/T1"):
+        give_review(store, settings, 1, path, who, "changes", [MAJOR])
+
+
+def test_too_many_reviews_block_the_task(store, settings, under_review):
+    settings.review_rounds = 1
+    assert "it is now blocked" in give_review(store, settings, 1, *under_review, "changes", [MAJOR])
+    assert "looked at it" in tasks.get(store, P, 1)["blocked_reason"]
+    tasks.decide(store, settings, 1, "unblock", "")
+    assert tasks.get(store, P, 1)["review"]["rounds"] == 0
+
+
+# ------------------------------------------------------------------ through the guard and the server
+
+
+def test_the_guard_supplies_the_agents_id(repo):
+    def opened(**payload):
+        tool_input = {"task": 1, "worktree": str(repo), "agent": "forged"}
+        call = {"tool_name": config.TOOL_PREFIX + "task_open", "tool_input": tool_input, "cwd": str(repo)}
+        return guard.decide({**call, "session_id": "S1", **payload})["updatedInput"]
+
+    assert opened(agent_id="a1", agent_type="workbench:worker")["agent"] == "a1"
+    assert opened()["agent"] == ""
+
+
+def test_a_job_through_the_server(store, settings, repo, run):
+    add(store, settings, unattended=True)
+    path = agent_worktree(repo, "a1")
+
+    async def steps(call, session):
+        err, text = await call("task_claim", run=run, worktree=str(repo), session="S1")
+        (job,) = json.loads(text)["dispatch"]
+        assert not err and job["task"] == "T1"
+        err, text = await call("task_open", task=1, worktree=str(path), agent="a1")
+        assert err and "isn't your job" in text
+        err, text = await call("task_open", task=1, job=job["job"], worktree=str(path), agent="a1")
+        assert (
+            not err and text.startswith("Your checkout is at") and "pushes to wb/T1" in text and "c1: it works" in text
+        )
+        assert not (await call("task_update", task=1, action="progress", text="going", worktree=str(path)))[0]
+        err, text = await call("task_review", task=1, verdict="pass", summary="s", worktree=str(path))
+        assert err and "is for work, not review" in text
+
+    talk(steps)

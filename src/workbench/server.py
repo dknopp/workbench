@@ -1,4 +1,4 @@
-"""The MCP server: ten tools over the rules in workbench.tasks.
+"""The MCP server: eleven tools over the rules in workbench.tasks.
 
 One process serves a session and all its subagents, and tools run in parallel threads. So nothing here changes the
 working directory or keeps per-request state, and nothing prints to stdout, which carries the protocol. The server can't
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import os
 import threading
 from collections.abc import Callable
@@ -147,6 +148,12 @@ class CriterionResult(BaseModel):  # noqa: D101 - a docstring would become part 
     needs_owner: bool = Field(default=False, description="Only the user can check this one")
 
 
+class Finding(BaseModel):  # noqa: D101 - a docstring would become part of the tool's schema
+    severity: Literal["blocker", "major", "minor"]
+    where: str = Field(default="", description="path:line; needed for blocker and major")
+    text: str = Field(description="What is wrong, and what would fix it")
+
+
 def dumps(items: list[BaseModel] | None) -> list[dict]:
     """Plain dicts, for the task rules."""
     return [i.model_dump() for i in items or []]
@@ -154,8 +161,8 @@ def dumps(items: list[BaseModel] | None) -> list[dict]:
 
 @tool
 def task_add(tasks: list[NewTask], unattended: bool = False, worktree: Worktree = "", session: Session = "") -> str:
-    """Create tasks together, with dependencies between them. unattended: they are for unattended runs, so review and
-    ship gates apply by default; interactive tasks have no gates by default."""
+    """Create tasks together, with dependencies between them. unattended: they are for unattended runs, so the
+    ship gate applies by default. Turn on the review gate for risky ones. Interactive tasks have no gates by default."""
     who = caller(worktree, session)
     docs = rules.add(who.store, who.settings, dumps(tasks), unattended)
     return "\n".join(
@@ -167,19 +174,41 @@ def task_add(tasks: list[NewTask], unattended: bool = False, worktree: Worktree 
 
 
 @tool
-def task_claim(task: Task, take_over: bool = False, worktree: Worktree = "", session: Session = "") -> str:
+def task_claim(  # noqa: PLR0913, PLR0917
+    task: Task = "",
+    take_over: bool = False,
+    run: Annotated[str, Field(description="An unattended run, like R3; instead of task")] = "",
+    ended: Annotated[list[str] | None, Field(description="With run: job codes of agents that have ended")] = None,
+    worktree: Worktree = "",
+    session: Session = "",
+) -> str:
     """Claim a task to work on it, and get its brief. take_over: take it from another session that the user says is
-    finished; the user is asked to confirm."""
+    finished; the user is asked to confirm. run: instead, claim a job for every free worker of that run. Start each entry
+    of `dispatch` as a background agent. verdict: ok, wrap (start nothing new) or ended."""
     who = caller(worktree, session)
+    if run:
+        return json.dumps(rules.fill(who.store, who.settings, run, ended or []), ensure_ascii=False)
     found = rules.claim(who.store, who.settings, rules.parse(task), who.holder, str(who.cwd), take_over)
     return views.brief(who.store, who.settings, found)
 
 
 @tool
-def task_open(task: Task, worktree: Worktree = "", session: Session = "") -> str:
-    """The full brief for one task: criteria, description, plan, latest notes and relevant lessons. Changes nothing in
-    the checkout."""
+def task_open(
+    task: Task,
+    job: Annotated[str, Field(description="For agents of an unattended run: the code in your prompt")] = "",
+    worktree: Worktree = "",
+    session: Session = "",
+    agent: Session = "",
+) -> str:
+    """The full brief for one task: criteria, description, plan, latest notes and relevant lessons. In a session it changes
+    nothing in the checkout. For an agent with a job code it also prepares the agent's own worktree, once."""
     who = caller(worktree, session)
+    if job or agent:
+        number = rules.parse(task)
+        found, said = rules.open_job(who.store, who.settings, number, job, who.cwd, who.holder, agent)
+        if said and found["claim"]["kind"] == "work":
+            said += f"\ntask_update with checkpoint=true pushes to {found['branch']}; open the pull request from that branch."
+        return "\n\n".join(part for part in (said, views.brief(who.store, who.settings, found)) if part)
     found = rules.get(who.store, who.settings.project, rules.parse(task))
     if found["claim"] and found["claim"]["holder"] == who.holder:
         found = rules.touch(who.store, who.settings, found)
@@ -236,6 +265,22 @@ def task_finish(  # noqa: PLR0913, PLR0917
     out = rules.finish(who.store, who.settings, rules.parse(task), who.holder, who.cwd, submission)
     who.recorded()
     return out
+
+
+@tool
+def task_review(  # noqa: PLR0913, PLR0917
+    task: Task,
+    verdict: Literal["pass", "changes"],
+    summary: str,
+    findings: list[Finding] | None = None,
+    worktree: Worktree = "",
+    session: Session = "",
+) -> str:
+    """Submit your review of a task you hold for review. pass: the user can merge it; minor findings are fine. changes: it
+    goes back to a worker, and needs at least one blocker or major finding with path:line."""
+    who = caller(worktree, session)
+    given = rules.Review(verdict, summary, dumps(findings))
+    return rules.review(who.store, who.settings, rules.parse(task), who.holder, who.cwd, given)
 
 
 @tool

@@ -56,12 +56,16 @@ commands = ["uv run pytest -q"]
 timeout_minutes = 20        # per command
 
 [gates]                     # defaults for tasks made for unattended runs; interactive tasks have none
-review = true
+review = false              # turn it on for single, risky tasks
 ship = true
 approval = false
 
 [leases]
 work = 180                  # minutes until an idle claim can be taken by someone else
+review = 60
+
+[review]
+max_rounds = 2              # reviews that ask for changes before the task is blocked for you
 
 [memory]
 share = false               # recall lessons from, and offer them to, other projects that also set this

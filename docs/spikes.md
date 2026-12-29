@@ -21,6 +21,7 @@ Run 2026-12-29 on Windows 11 with Claude Code 2.1.316, before building step 1; S
   * A hook that kept blocking was overruled: the agent ended at the ninth block in a row without a tool call between them.
   * `additionalContext` from `PostToolUse` reaches a background agent, so it can be told that time is up.
   * The session hears that the agent finished only when it really ends, with its last message.
+  * Such an agent can't start from a session opened in a folder that isn't a git repository, such as a parent of several.
 * **S3:** `.mcp.json` sets `timeout` to 2 hours. `task_verify` runs the checks directly and needs no polling. In a main
   session, a call longer than 2 minutes moves to the background, so the caller can go on editing meanwhile. `task_verify`
   therefore refuses the result if HEAD or a tracked file changed while the checks ran.

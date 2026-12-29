@@ -27,7 +27,10 @@ def session_lines(store: Store, settings: Config, session: str, top: Path, head:
     near = [
         task
         for task in rows
-        if task["claim"] and task not in mine and config.norm(task["claim"]["worktree"] or "") == here
+        if task["claim"]
+        and task not in mine
+        and task["claim"]["worktree"]
+        and config.norm(task["claim"]["worktree"]) == here
     ]
     lines = []
     for task in mine:
