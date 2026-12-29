@@ -8,4 +8,4 @@ commands = ["uv run --python-preference system --group dev python -m ruff check 
 timeout_minutes = 20
 
 [tickets]
-auto_post = true
+auto_post = false
