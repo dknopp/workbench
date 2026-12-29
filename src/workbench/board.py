@@ -21,8 +21,9 @@ PLACES = {  # status: lane, and what to notice
 
 
 def cards(store: Store, run: dict) -> list[dict]:
-    """The open tasks, and those that the run worked on or that were closed since it started. Always in the same order:
-    during a run, new tasks only come at the end, so a card keeps its position."""
+    """The open tasks, and those that the run worked on or that were closed since it started. Tasks whose plan
+    the user approves come first, because a display may show only the first cards of a lane. The order never changes during
+    a run, and new tasks come at the end, so a card keeps its position."""
     project = run["project"]
     worked_on = store.collection("events").distinct("task", {"project": project, "run": run["name"]})
     shown = [
@@ -30,7 +31,8 @@ def cards(store: Store, run: dict) -> list[dict]:
         {"number": {"$in": worked_on}},
         {"updated": {"$gte": run["started"]}},
     ]
-    rows = list(store.collection("tasks").find({"project": project, "$or": shown}).sort("number", 1))
+    found = store.collection("tasks").find({"project": project, "$or": shown})
+    rows = sorted(found, key=lambda task: _place(task, run["started"]))
     undone = set(tasks.unfinished(store, project, sorted({number for task in rows for number in task["depends_on"]})))
     return [_card(task, sorted(undone & set(task["depends_on"]))) for task in rows]
 
@@ -40,6 +42,12 @@ def changed(store: Store, run: dict, ended: list[str], started: list[str]) -> li
     query = {"project": run["project"], "run": run["name"], "event": "claimed", "job": {"$in": ended}}
     names = {f"T{number}" for number in store.collection("events").distinct("task", query)} | set(started)
     return [{"position": i, **card} for i, card in enumerate(cards(store, run)) if card["key"] in names]
+
+
+def _place(task: dict, started: float) -> tuple[bool, bool, int]:
+    """The sort key. Only what is fixed once a task exists: a status would move cards around."""
+    new = task["created"] > started
+    return new, not new and not task["gates"]["approval"], task["number"]
 
 
 def _card(task: dict, waits_for: list[int]) -> dict:
