@@ -57,6 +57,9 @@ def claim(store: Store, settings: Config, number: int, holder: str, worktree: st
 def link(store: Store, settings: Config, number: int, ticket: dict | None) -> str:
     """Tie a task to its ticket in another system, or untie it. A ticket belongs to one task at most."""
     task = get(store, settings.project, number)
+    old = task.get("tracker") or {}
+    if ticket and "posted" in old and (old["vendor"], old["key"]) == (ticket["vendor"], ticket["key"]):
+        ticket = {**ticket, "posted": old["posted"]}  # the same ticket again: remember what a run already posted there
     change = {"$set": {"tracker": ticket}} if ticket else {"$unset": {"tracker": ""}}
     try:
         store.collection("tasks").update_one({"_id": task["_id"]}, change)

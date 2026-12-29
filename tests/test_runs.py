@@ -502,12 +502,23 @@ def test_status_and_pull_request_link_are_handed_out_once(store, settings, repo,
     ticket = {"vendor": "github", "key": "42", "url": "https://x/42"}
     assert answer["ticket_posts"] == [{"task": "T1", "ticket": ticket, "status": "in progress"}]
     assert "ticket_posts" not in fill(store, settings, run)
+    linked(store, settings, 1, "42")  # the same ticket again
+    assert "ticket_posts" not in fill(store, settings, run)
     path, who, said = open_as(store, settings, repo, answer["dispatch"][0], "a1")
     assert "don't post to it" in said
     assert "ticket" not in do_work(store, settings, 1, path, who)
     (post,) = fill(store, settings, run)["ticket_posts"]
     assert post["comment"].startswith("Pull request: https://x/1\n") and "Claude on behalf of" in post["comment"]
     assert "ticket_posts" not in fill(store, settings, run)
+
+
+def test_another_ticket_gets_its_own_posts(store, settings, run):
+    settings.ticket_posts = True
+    add(store, settings, unattended=True)
+    linked(store, settings, 1, "42")
+    assert fill(store, settings, run)["ticket_posts"]
+    linked(store, settings, 1, "43")
+    assert [post["ticket"]["key"] for post in fill(store, settings, run)["ticket_posts"]] == ["43"]
 
 
 def test_nothing_is_posted_unless_the_project_opted_in(store, settings, repo, run):

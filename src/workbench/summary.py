@@ -45,22 +45,33 @@ def _heading(run: dict) -> str:
 
 
 def _needs_user(store: Store, project: str, touched: list[dict]) -> list[str]:
-    rows = []
-    for task in touched:
-        name = f'T{task["number"]} "{task["title"]}"'
-        if task["status"] == "ship":
-            rows.append(f"{name}: merge {task['pr_url']}")
-            unmet = [f"{c['text']} ({c['evidence']})" for c in task["criteria"] if not c["met"]]
-            rows += [f"{name}: check yourself: {criterion}" for criterion in unmet]
-        elif task["status"] == "approval":
-            rows.append(f"{name}: approve or reject its plan")
-        elif task["status"] == "blocked":
-            rows.append(f"{name}: blocked. {(task['blocked_reason'] or '')[:REASON_SHOWN]}")
+    return [row for task in touched for row in _decisions(task)] + _held_up(store, project)
+
+
+def _decisions(task: dict) -> list[str]:
+    """What the user has to do about one task."""
+    name = f'T{task["number"]} "{task["title"]}"'
+    if task["status"] == "approval":
+        return [f"{name}: approve or reject its plan"]
+    if task["status"] == "blocked":
+        return [f"{name}: blocked. {(task['blocked_reason'] or '')[:REASON_SHOWN]}"]
+    if task["status"] != "ship":
+        return []
+    unmet = [f"{c['text']} ({c['evidence']})" for c in task["criteria"] if not c["met"]]
+    return [f"{name}: merge {task['pr_url']}", *(f"{name}: check yourself: {criterion}" for criterion in unmet)]
+
+
+def _held_up(store: Store, project: str) -> list[str]:
+    """The tasks that wait for the user to ship others."""
     unshipped = {task["number"] for task in tasks.listing(store, project, ("ship",))}
-    for task in tasks.listing(store, project, ("todo",)):
-        if after := sorted(unshipped & set(task["depends_on"])):
-            rows.append(f"T{task['number']} can't start until you have shipped {', '.join(f'T{n}' for n in after)}")
-    return rows
+    waiting = [
+        (t["number"], sorted(unshipped & set(t["depends_on"]))) for t in tasks.listing(store, project, ("todo",))
+    ]
+    return [
+        f"T{number} can't start until you have shipped {', '.join(f'T{n}' for n in after)}"
+        for number, after in waiting
+        if after
+    ]
 
 
 def _problems(events: list[dict]) -> list[str]:
