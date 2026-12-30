@@ -238,6 +238,12 @@ def _claim(store: Store, settings: Config, task: dict, run: str, slot: str) -> d
     return claimed
 
 
+def for_runs(task: dict) -> bool:
+    """Whether its work reaches the user as a pull request: its own, or that of its feature. Any other task would count as
+    done without one."""
+    return bool(task["gates"]["ship"] or task.get("feature"))
+
+
 @dataclass(frozen=True)
 class Board:
     """The project's open tasks as they were at one moment."""
@@ -260,7 +266,7 @@ class Board:
 
     def candidates(self) -> list[dict]:
         """What a run may start, best first: reviews, then approved plans and returned work, then new tasks. Only tasks
-        with the ship gate: the others would count as done without a pull request that the user merges."""
+        that `for_runs` allows."""
 
         def order(task: dict) -> int:
             if task["status"] == "review":
@@ -268,7 +274,7 @@ class Board:
             return 1 if task["commit"] or task["plan"]["approved_rev"] or task["review"]["last"] else 2
 
         waiting = self.dependent()
-        return sorted((t for t in self.free if t["gates"]["ship"] and t not in waiting), key=order)
+        return sorted((t for t in self.free if for_runs(t) and t not in waiting), key=order)
 
 
 def _waiting(store: Store, project: str) -> dict[str, list[str]]:
@@ -279,6 +285,6 @@ def _waiting(store: Store, project: str) -> dict[str, list[str]]:
         "for a free worker": board.candidates(),
         "for other tasks": board.dependent(),
         "for the user": list(store.collection("tasks").find(owner).sort("number", 1)),
-        "not for runs, no ship gate": [task for task in board.free if not task["gates"]["ship"]],
+        "not for runs, no ship gate": [task for task in board.free if not for_runs(task)],
     }
     return {why: [f"T{task['number']}" for task in group] for why, group in groups.items() if group}

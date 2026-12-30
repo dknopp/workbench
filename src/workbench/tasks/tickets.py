@@ -27,7 +27,8 @@ def due(store: Store, settings: Config, run: str) -> list[dict]:
         if task["status"] == "doing" and _take(store, task, IN_PROGRESS):
             posts.append({**about, "status": IN_PROGRESS})
         link = task["pr_url"]
-        if link and task["status"] in ("review", "ship") and _take(store, task, link):
+        shown = ("review", "ship", "done") if task.get("feature") else ("review", "ship")
+        if link and task["status"] in shown and _take(store, task, link):
             posts.append({**about, "comment": f"Pull request: {link}\n\n{SIGNATURE}"})
     return posts
 

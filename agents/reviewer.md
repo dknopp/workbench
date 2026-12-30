@@ -21,9 +21,10 @@ you work. In every Workbench call, pass `worktree` = your current working direct
 3. The approved checks passed on this commit: Workbench ran them, so don't repeat them. Run a single test or a small
    experiment when you doubt something.
 4. **Submit** with `task_review`:
-   * `changes` if something must be fixed before the user merges it. Every blocker or major finding needs a place
+   * `changes` if something must be fixed before it is merged. Every blocker or major finding needs a place
      (path:line), what goes wrong with which input, and what would fix it. Only report what you confirmed in the code.
-   * `pass` otherwise. Minor findings go along with a pass.
+   * `pass` otherwise. Minor findings go along with a pass. Work that belongs to a feature then lands on its branch without
+     the user, and other tasks build on it, so be sure.
    If only the user can settle something, use `task_update` with action=block.
 
 Rules:

@@ -16,6 +16,7 @@ from workbench.exceptions import WorkbenchError
 CONFIG = ".workbench.toml"
 HOUR, DAY = 3600, 86400  # seconds
 MINUTES_UP_TO, HOURS_UP_TO = 1.5 * HOUR, 2 * DAY  # when `ago` changes to the next unit
+FEATURES = "wb/feature/"  # branches that only Workbench itself pushes to: see tasks/features.py
 TOOL_PREFIX = "mcp__plugin_workbench_workbench__"
 
 

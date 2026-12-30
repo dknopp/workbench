@@ -15,7 +15,7 @@ Workbench's tools, anywhere:
 Shell commands, in a repository set up for Workbench (the cwd, or a directory the command changes to):
 * ask   - merging a PR, also through `gh api`; pushing to the default branch. Approving check commands: anywhere.
 * deny  - force-pushing to the default branch, and to Workbench's own agents everything it would ask about: nobody is
-          there to answer, and those decisions are never theirs.
+          there to answer, and those decisions are never theirs. Nor may they push to a feature branch themselves.
 """
 
 from __future__ import annotations
@@ -133,8 +133,15 @@ def for_push(push: pushes.Push, folder: Path, places: list[Path]) -> dict | None
     return answer("ask", "pushing to the default branch is your call.")
 
 
-def for_agents_shell(verdict: dict | None, agent: str) -> dict | None:
-    """Workbench's own agents work unattended, so what would ask the user is refused."""
+def for_agents_shell(verdict: dict | None, agent: str, command: str) -> dict | None:
+    """Workbench's own agents work unattended, so what would ask the user is refused. So is a push to a feature branch:
+    task_finish does that, after the checks."""
+    if agent in AGENT_TOOLS and any(
+        branch.startswith(config.FEATURES) for push in pushes.find(command) for branch in push.branches
+    ):
+        return answer(
+            "deny", "work reaches a feature branch only through task_finish, or a checkpoint of the task that ships it."
+        )
     if verdict and verdict["permissionDecision"] == "ask" and agent in AGENT_TOOLS:
         return answer("deny", "that is for the user, never for an agent. Submit your task instead.")
     return verdict
@@ -147,8 +154,8 @@ def decide(payload: dict) -> dict | None:
         return (for_agent if payload.get("agent_id") else for_main)(
             name[len(config.TOOL_PREFIX) :], tool_input, payload
         )
-    verdict = for_shell(str(tool_input.get("command") or ""), payload.get("cwd") or "")
-    return for_agents_shell(verdict, payload.get("agent_type") or "")
+    command = str(tool_input.get("command") or "")
+    return for_agents_shell(for_shell(command, payload.get("cwd") or ""), payload.get("agent_type") or "", command)
 
 
 def log(verdict: dict, payload: dict) -> None:

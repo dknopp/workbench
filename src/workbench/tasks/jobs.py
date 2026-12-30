@@ -6,11 +6,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from workbench import config, worktrees
+from workbench import config, gitops, worktrees
 from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
 from workbench.tasks.common import get, move, touch
+from workbench.tasks.features import base_of, only_landing_left, outside
 
 ATTEMPTS = 2  # agents that may end without submitting, per task and run, before the task is blocked
 
@@ -44,8 +45,13 @@ def open_job(store: Store, settings: Config, number: int, code: str, agent: Agen
     if not worktrees.is_agents(agent.cwd, agent.id):
         raise WorkbenchError(worktrees.not_yours(agent.cwd))
     task = _bind(store, task, agent)
-    prepare = worktrees.for_reviewer if claim["kind"] == "review" else worktrees.for_worker
-    said = prepare(agent.cwd, agent.id, task["branch"], settings.base)
+    reviewing = claim["kind"] == "review"
+    prepare = worktrees.for_reviewer if reviewing else worktrees.for_worker
+    # Work that passed review gets nothing but the feature merged in, or it would need another review
+    needs_base = outside(store, task) and (reviewing or not only_landing_left(task))
+    if task.get("feature"):
+        gitops.ensure_branch(agent.cwd, task["feature"], settings.base)
+    said = prepare(agent.cwd, agent.id, task["branch"], base_of(settings, task), settings.base if needs_base else "")
     return touch(store, settings, task, **{"claim.prepared": True}), said
 
 

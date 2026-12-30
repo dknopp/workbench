@@ -76,9 +76,9 @@ def describe_dirty(files: list[str]) -> str:
     )
 
 
-def push(cwd: Path, name: str, base: str) -> None:
-    """Push HEAD to a task branch, never to the base branch."""
-    if name in (base, "main", "master"):
+def push(cwd: Path, name: str, *protected: str) -> None:
+    """Push HEAD to a task branch, never to a protected one."""
+    if name in (*protected, "main", "master"):
         raise WorkbenchError(f"Workbench never pushes to {name}. Work on a task branch.")
     git(cwd, "push", "--quiet", "origin", f"HEAD:refs/heads/{name}")
 
@@ -94,6 +94,49 @@ def fetch(cwd: Path, name: str) -> str:
     workers would fail on each other's locks."""
     git(cwd, "fetch", "--quiet", "--no-auto-maintenance", "--refmap=", "origin", f"refs/heads/{name}")
     return git(cwd, "rev-parse", "FETCH_HEAD")
+
+
+def is_ancestor(cwd: Path, old: str, new: str) -> bool:
+    """Whether commit `new` contains `old`."""
+    result = run(cwd, "merge-base", "--is-ancestor", old, new)
+    if result.returncode not in (0, 1):
+        raise WorkbenchError(f"git merge-base failed ({result.returncode}): {result.stderr.strip()[-300:]}")
+    return result.returncode == 0
+
+
+def ensure_branch(cwd: Path, name: str, base: str) -> None:
+    """Create a branch on the remote from the newest base, unless it is there. Several callers may do so at once."""
+    if remote_head(cwd, name):
+        return
+    result = run(cwd, "push", "--quiet", "origin", f"{fetch(cwd, base)}:refs/heads/{name}")
+    if result.returncode != 0 and not remote_head(cwd, name):
+        raise WorkbenchError(f"couldn't create {name} on origin: {(result.stderr or result.stdout).strip()[-300:]}")
+
+
+def can_land(cwd: Path, name: str) -> bool:
+    """Whether HEAD contains all of the remote branch, or is already on it."""
+    commit = fetch(cwd, name)
+    return is_ancestor(cwd, commit, "HEAD") or is_ancestor(cwd, "HEAD", commit)
+
+
+def land(cwd: Path, name: str) -> bool:
+    """Move the remote branch forward to HEAD. False: it holds commits that HEAD doesn't. Never forces, so of two callers
+    one wins. Already landed counts as success, because an answer can get lost."""
+    result = run(cwd, "push", "--quiet", "origin", f"HEAD:refs/heads/{name}")
+    if result.returncode == 0:
+        return True
+    commit = fetch(cwd, name)
+    if is_ancestor(cwd, "HEAD", commit):
+        return True
+    if is_ancestor(cwd, commit, "HEAD"):  # nothing in the way, so the remote refused for another reason
+        raise WorkbenchError(f"couldn't push to {name}: {(result.stderr or result.stdout).strip()[-300:]}")
+    return False
+
+
+def is_plain_merge(cwd: Path, one: str, other: str) -> bool:
+    """Whether HEAD's files are exactly what git makes of merging these two commits, without conflicts."""
+    result = run(cwd, "merge-tree", "--write-tree", one, other)
+    return result.returncode == 0 and result.stdout.strip() == git(cwd, "rev-parse", "HEAD^{tree}")
 
 
 def merge(cwd: Path, commit: str) -> list[str]:

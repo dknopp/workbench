@@ -46,8 +46,13 @@ def note_line(note: dict, limit: int = 1200) -> str:
 
 
 def returned(task: dict) -> str:
-    """The findings of the latest review if it asked for changes, or ""."""
+    """What the latest review means for whoever works on the task now, or ""."""
     last = task["review"]["last"]
+    if tasks.only_landing_left(task) and task["status"] == "doing":
+        return (
+            f"## Review of {last['commit'][:7]}: passed\nOnly the landing is left: merge {task['feature']} in, verify, "
+            "checkpoint and finish. If git merges it by itself and you change nothing else, there is no second review."
+        )
     if not last or last["verdict"] != "changes":
         return ""
     return (
@@ -56,9 +61,25 @@ def returned(task: dict) -> str:
     )
 
 
+def owner_checks(task: dict) -> list[str]:
+    """The criteria that only the user can check, and how."""
+    return [f"{c['text']} ({c['evidence']})" for c in task["criteria"] if c["evidence"] and not c["met"]]
+
+
+def _on_branch(store: Store, task: dict) -> str:
+    """For the task that ships a feature: what has landed on it, or ""."""
+    rows = []
+    for part in tasks.landed(store, task):
+        result = " ".join((part.get("finished") or {}).get("summary", "").split())[:300]
+        rows.append(f'- T{part["number"]} "{part["title"]}" {part["pr_url"] or ""}: {result}')
+        rows += [f"  for the user to check: {check}" for check in owner_checks(part)]
+    return f"## On {task['ships']}\n" + "\n".join(rows)[:6000] if rows else ""
+
+
 def brief(store: Store, settings: Config, task: dict) -> str:
     """Everything needed to work on one task, within about 6,000 tokens."""
     number, plan = task["number"], task["plan"]
+    outside = [] if tasks.only_landing_left(task) else tasks.outside(store, task)
     criteria = [
         f"- {c['id']}: {c['text']}"
         + (f"\n  {'met' if c['met'] else 'for the user to check'}: {c['evidence']}" if c["evidence"] else "")
@@ -66,6 +87,8 @@ def brief(store: Store, settings: Config, task: dict) -> str:
     ]
     parts = [
         f"# {line(task)}\nBranch {task['branch']}; gates: {', '.join(g for g, on in task['gates'].items() if on) or 'none'}"
+        + (f"; lands on {task['feature']}, so start from that branch" if task.get("feature") else "")
+        + (f" with the newest {settings.base} merged in, for {', '.join(f'T{n}' for n in outside)}" if outside else "")
         + (f"; PR {task['pr_url']}" if task["pr_url"] else "")
         + (f"; {ticket(task)}, {_ticket_rule(settings, task)}" if task.get("tracker") else "")
     ]
@@ -78,6 +101,7 @@ def brief(store: Store, settings: Config, task: dict) -> str:
     parts += [
         "## Criteria (fixed; propose a plan or block if one is wrong)\n" + "\n".join(criteria),
         "## Description\n" + (task["description"][:6000] or "(none)"),
+        _on_branch(store, task),
     ]
     if plan["text"]:
         state = "approved" if plan["approved_rev"] == plan["rev"] else "NOT approved"

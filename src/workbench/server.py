@@ -166,14 +166,24 @@ def dumps(items: list[BaseModel] | None) -> list[dict]:
 
 
 @tool
-def task_add(tasks: list[NewTask], unattended: bool = False, worktree: Worktree = "", session: Session = "") -> str:
+def task_add(
+    tasks: list[NewTask],
+    unattended: bool = False,
+    feature: Annotated[str, Field(description="Short name, for tasks that land together on a feature branch")] = "",
+    worktree: Worktree = "",
+    session: Session = "",
+) -> str:
     """Create tasks together, with dependencies between them. unattended: they are for unattended runs, so the
-    ship gate applies by default. Turn on the review gate for risky ones. Interactive tasks have no gates by default."""
+    ship gate applies by default. Turn on the review gate for risky ones. Interactive tasks have no gates by default.
+    feature: each task lands on that feature's branch when it is finished, without the user, so the next can start. One more
+    task is created that waits for all of them and brings the branch to the user as one pull request. The name of a
+    feature that isn't shipped yet adds tasks to it."""
     who = caller(worktree, session)
-    docs = rules.add(who.store, who.settings, dumps(tasks), unattended)
+    docs = rules.add(who.store, who.settings, dumps(tasks), unattended, feature)
     return "\n".join(
         "created "
         + views.line(d)
+        + (f" on {d['feature']}" if d["feature"] else "")
         + (f" after {', '.join(f'T{x}' for x in d['depends_on'])}" if d["depends_on"] else "")
         for d in docs
     )
@@ -217,7 +227,10 @@ def task_open(
         number = rules.parse(task)
         found, said = rules.open_job(who.store, who.settings, number, job, rules.Agent(agent, who.cwd))
         if said and found["claim"]["kind"] == "work":
-            said += f"\ntask_update with checkpoint=true pushes to {found['branch']}; open the pull request from that branch."
+            said += (
+                f"\ntask_update with checkpoint=true pushes to {found['branch']}; open the pull request from that branch into "
+                f"{rules.base_of(who.settings, found)}."
+            )
         return "\n\n".join(part for part in (said, views.brief(who.store, who.settings, found)) if part)
     found = rules.get(who.store, who.settings.project, rules.parse(task))
     if found["claim"] and found["claim"]["holder"] == who.holder:
@@ -286,7 +299,7 @@ def task_review(  # noqa: PLR0913, PLR0917
     worktree: Worktree = "",
     session: Session = "",
 ) -> str:
-    """Submit your review of a task you hold for review. pass: the user can merge it; minor findings are fine. changes: it
+    """Submit your review of a task you hold for review. pass: it goes to the user, or lands on its feature branch; minor findings are fine. changes: it
     goes back to a worker, and needs at least one blocker or major finding with path:line."""
     who = caller(worktree, session)
     given = rules.Review(verdict, summary, dumps(findings))

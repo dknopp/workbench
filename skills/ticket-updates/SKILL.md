@@ -29,6 +29,9 @@ with "Posted by Claude on behalf of <the user's name in that tracker>".
    | is done, or its pull request is merged | a comment with the result and how it was checked, and closing the ticket |
    | is dropped | a comment with the reason, and closing it as not planned |
 
+   A task that is done because it landed on a feature branch only gets the link to its pull request. Its result and the closing
+   wait until the task that ships the feature is shipped.
+
    Use the statuses that the tracker offers. If closing happens by itself (`Fixes #42` in the pull request), don't do it
    twice. Leave out local paths, session ids, lessons and anything private.
 5. **Post** exactly that, then give the link. If it fails, say so and show the text, so that it isn't lost.
