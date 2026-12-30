@@ -45,10 +45,10 @@ def _heading(run: dict) -> str:
 
 
 def _needs_user(store: Store, project: str, touched: list[dict]) -> list[str]:
-    return [row for task in touched for row in _decisions(task)] + _held_up(store, project)
+    return [row for task in touched for row in _decisions(store, task)] + _held_up(store, project)
 
 
-def _decisions(task: dict) -> list[str]:
+def _decisions(store: Store, task: dict) -> list[str]:
     """What the user has to do about one task."""
     name = f'T{task["number"]} "{task["title"]}"'
     if task["status"] == "approval":
@@ -57,8 +57,12 @@ def _decisions(task: dict) -> list[str]:
         return [f"{name}: blocked. {(task['blocked_reason'] or '')[:REASON_SHOWN]}"]
     if task["status"] != "ship":
         return []
-    unmet = [f"{c['text']} ({c['evidence']})" for c in task["criteria"] if not c["met"]]
-    return [f"{name}: merge {task['pr_url']}", *(f"{name}: check yourself: {criterion}" for criterion in unmet)]
+    parts = tasks.landed(store, task)
+    names = ", ".join(f"T{part['number']}" for part in parts)
+    return [
+        f"{name}: merge {task['pr_url']}" + (f" (with {names})" if names else ""),
+        *(f"T{t['number']}: check yourself: {check}" for t in [*parts, task] for check in views.owner_checks(t)),
+    ]
 
 
 def _held_up(store: Store, project: str) -> list[str]:

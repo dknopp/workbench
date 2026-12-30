@@ -11,6 +11,7 @@ from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
 from workbench.tasks.common import branch_of, held, touch
+from workbench.tasks.features import base_of, behind
 
 
 def with_evidence(task: dict, results: list[dict]) -> tuple[list[dict], list[str]]:
@@ -128,23 +129,24 @@ def submission_problems(task: dict, submission: Submission) -> list[str]:
 
 
 def work_problems(store: Store, settings: Config, task: dict, cwd: Path, head: str) -> list[str]:
-    """What is wrong with the checkout: uncommitted files, the checks, and with a ship gate the pull request."""
+    """What is wrong with the checkout: uncommitted files, the checks, and if it ends in one, the pull request."""
     found = []
     if files := gitops.dirty(cwd):
         found.append(f"the working tree isn't clean: {gitops.describe_dirty(files)}")
     found += verification_problems(store, settings, task["checks"], head)
-    return found + (ship_problems(settings, task, cwd, head) if task["gates"]["ship"] else [])
+    return found + (ship_problems(settings, task, cwd, head) if task["gates"]["ship"] or task.get("feature") else [])
 
 
 def ship_problems(settings: Config, task: dict, cwd: Path, head: str) -> list[str]:
-    """What still keeps the work from being a pull request that the user can merge."""
-    found, branch = [], branch_of(task, cwd)
+    """What still keeps the work from being a pull request that can be merged."""
+    found, branch, base = [], branch_of(task, cwd), base_of(settings, task)
     if not task["pr_url"]:
-        found.append("no pr_url: open a pull request")
+        found.append(f"no pr_url: open a pull request into {base}")
     if gitops.remote_head(cwd, branch) != head:
         found.append(f"the pushed branch {branch} isn't at HEAD: call task_update with checkpoint=true")
-    if gitops.conflicts(cwd, settings.base):
-        found.append(
-            f"the branch conflicts with {settings.base}: fetch it, merge it in, resolve, commit and verify again"
-        )
+    if task.get("feature"):
+        if not gitops.can_land(cwd, base):
+            found.append(behind(base))
+    elif gitops.conflicts(cwd, base):
+        found.append(f"the branch conflicts with {base}: fetch it, merge it in, resolve, commit and verify again")
     return found

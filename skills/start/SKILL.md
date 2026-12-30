@@ -11,6 +11,7 @@ Arguments: `$ARGUMENTS`
 
 You are the dispatcher: you start agents and keep them supplied. Don't do, check or review their work yourself, and don't read
 their transcripts. Your context has to last the whole run, so write one short line per turn.
+Tasks of a feature land on its branch when they finish, so what waits for them is dispatched without the user.
 
 * `4 8h`: 4 workers for 8 hours. A plain number is workers. If the workers or the hours are missing, ask.
   Any other words are the name of the work; without them it is the repository's name.

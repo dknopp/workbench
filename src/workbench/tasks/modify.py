@@ -11,7 +11,7 @@ from workbench import config, gitops, memory
 from workbench.config import Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
-from workbench.tasks import runs
+from workbench.tasks import features, runs
 from workbench.tasks.check import Submission, submission_problems, with_evidence, work_problems
 from workbench.tasks.common import add_note, branch_of, get, held, move, new_claim, touch
 from workbench.tasks.constants import DECISIONS, MAX_NOTE, MAX_PLAN, NEEDS_TEXT
@@ -25,6 +25,8 @@ def claim(store: Store, settings: Config, number: int, holder: str, worktree: st
         return touch(store, settings, task)
     if dependencies := unfinished(store, settings.project, task["depends_on"]):
         raise WorkbenchError(f"T{number} waits for " + ", ".join(f"T{d}" for d in dependencies) + " to be done")
+    if task.get("feature") and worktree:
+        gitops.ensure_branch(Path(worktree), task["feature"], settings.base)
     now = time.time()
     free = [{"status": "todo"}, {"status": "doing", "claim.expires": {"$lt": now}}]
     if take_over:  # from another session, never from an unattended run
@@ -92,13 +94,14 @@ def update(  # noqa: PLR0913, PLR0917
     if unknown:
         raise WorkbenchError(f"T{number} has no criterion {', '.join(unknown)}")
     head, branch, said = gitops.head(cwd), branch_of(task, cwd), []
+    protected = {settings.base, features.base_of(settings, task)}
     if checkpoint:
-        gitops.push(cwd, branch, settings.base)
+        gitops.push(cwd, branch, *protected)
         said.append(f"pushed {branch}")
         if files := gitops.dirty(cwd):
             said.append(f"not included, because uncommitted: {gitops.describe_dirty(files)}")
     task = touch(
-        store, settings, task, criteria=met, commit=head, **({"branch": branch} if branch != settings.base else {})
+        store, settings, task, criteria=met, commit=head, **({"branch": branch} if branch not in protected else {})
     )
     token, where = task["claim"]["token"], {"branch": branch, "commit": head}
     if action == "propose":
@@ -143,10 +146,15 @@ def finish(  # noqa: PLR0913, PLR0917
     head, gates, token = gitops.head(cwd), task["gates"], task["claim"]["token"]
     missing = [f"there is no criterion {name}" for name in unknown]
     missing += submission_problems(task, submission) + work_problems(store, settings, task, cwd, head)
+    target = "review" if gates["review"] else "ship" if gates["ship"] else "done"
+    if feature := task.get("feature"):
+        if not missing and features.passed_unchanged(task, cwd):
+            target = "done"
+        if not missing and target == "done" and not gitops.land(cwd, feature):
+            missing.append(features.behind(feature))
     if missing:
         raise WorkbenchError(f"T{number} isn't finished yet:\n" + "\n".join(f"- {problem}" for problem in missing))
 
-    target = "review" if gates["review"] else "ship" if gates["ship"] else "done"
     lessons = save_lessons(store, settings, number, submission.lessons, submission.quirks)
     result = _finished_message(store, task, target, lessons or "no lessons saved")
     summary = submission.summary.strip()
@@ -160,6 +168,8 @@ def finish(  # noqa: PLR0913, PLR0917
 def _finished_message(store: Store, task: dict, target: str, lessons: str) -> str:
     """What the session should know after finishing: the new state, and what others still have to do."""
     state = {"review": "waiting for review", "ship": "ready for the user to ship"}.get(target, "done")
+    if target == "done" and task.get("feature"):
+        state = f"done: it landed on {task['feature']}"
     said = [f"T{task['number']} is {state}"]
     if unmet := [c["id"] for c in task["criteria"] if not c["met"]]:
         said.append(f"the user still has to check {', '.join(unmet)}")
@@ -200,6 +210,8 @@ def decide(store: Store, settings: Config, number: int, decision: str, text: str
     if decision in ("send_back", "unblock"):
         fields["review"] = {**task["review"], "rounds": 0}
     move(store, task, target, event=decision, **fields)
+    if decision == "drop":
+        features.leave(store, task)
     if text.strip():
         add_note(store, settings.project, number, "decision", f"The user's decision ({decision}): {text}")
     unblocked = ready_after(store, settings.project, number) if target == "done" else []

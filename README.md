@@ -48,9 +48,16 @@ commit, every criterion has evidence, and there is a lesson or a reason for havi
 
 **Unattended runs** take tasks that end in a pull request, best made with `/workbench:plan`. Each worker has its own git
 worktree and pushes checkpoints, so work that is cut off continues in the next run. Risky tasks can also get a reviewer. The
-run ends with one summary, and nothing is merged without you: a task that depends on another waits until you have merged that
-one. Start it in a session opened in the repository, in auto mode, and leave the app open. Worktrees with changes stay in
+run ends with one summary, and nothing reaches your default branch without you. Start it in a session opened in the repository, in auto mode, and leave the app open. Worktrees with changes stay in
 `.claude/worktrees/` afterwards.
+
+**Feature branches** keep a run going when tasks build on each other. `/workbench:plan` gives such tasks a feature, and each one
+lands on `wb/feature/<name>` as soon as it is finished, so the next can start while you are away. Work lands only if it
+contains everything that landed before it and the checks passed on that exact commit; tasks with the review gate land after
+the review passes. Each task still has a small pull request into the feature branch, which GitHub marks as merged when the
+work lands. A last task brings the whole feature to you as one pull request, with everything you need to check. Your CI doesn't
+hold up a landing: only the check commands in `.workbench.toml` do. Without a feature, a task that depends on another waits until
+you have merged that one.
 
 **What always asks you:** approving a plan, dropping a task, taking a task over from another session, ending a run to start
 another, approving check commands, merging a PR and pushing to the default branch. The guard matches command text, so it is

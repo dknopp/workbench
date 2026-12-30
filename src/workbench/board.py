@@ -54,6 +54,8 @@ def _card(task: dict, waits_for: list[int]) -> dict:
     lane, tag = PLACES[task["status"]]
     if task["status"] == "review" and task["claim"]:
         tag = "Agent reviewing"
+    if task["status"] == "done" and task.get("feature"):
+        tag = "On the feature branch"
     card = {"key": f"T{task['number']}", "title": task["title"], "lane": lane, "tag": tag}
     return {**card, "summary": _summary(task, waits_for), "links": _links(task)}
 

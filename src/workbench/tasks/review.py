@@ -13,6 +13,7 @@ from workbench.exceptions import WorkbenchError
 from workbench.store import Store
 from workbench.tasks.common import add_note, held, move
 from workbench.tasks.constants import MAX_NOTE
+from workbench.tasks.features import behind
 
 SERIOUS = ("blocker", "major")
 PLACE = re.compile(r".+:\d+")  # path:line
@@ -61,11 +62,16 @@ def review(store: Store, settings: Config, number: int, holder: str, cwd: Path, 
     rounds = task["review"]["rounds"] + (given.verdict == "changes")
     last = {"verdict": given.verdict, "commit": head, "summary": given.summary.strip(), "findings": given.findings}
     target, fields = _outcome(task, given, rounds, settings.review_rounds)
+    late = given.verdict == "pass" and bool(task.get("feature")) and not gitops.land(cwd, task["feature"])
+    if late:  # a worker merges the feature in; if git can do that by itself, there is no second review
+        target = "todo"
     fields |= {"review": {"rounds": rounds, "last": {**last, "at": time.time()}}, "failed": None}
     move(store, task, target, token=task["claim"]["token"], event="reviewed", **fields)
     text = f"Review of {head[:7]}: {given.verdict}. {given.summary.strip()}\n{lines(given.findings)}"
     add_note(store, settings.project, number, "review", text, branch=task["branch"], commit=head)
-    return f"T{number}: review recorded ({given.verdict}); it is now {target}"
+    return f"T{number}: review recorded ({given.verdict}); it is now {target}" + (
+        f", because {behind(task['feature']).partition(':')[0]}. A worker merges that in" if late else ""
+    )
 
 
 def _outcome(task: dict, given: Review, rounds: int, limit: int) -> tuple[str, dict]:
