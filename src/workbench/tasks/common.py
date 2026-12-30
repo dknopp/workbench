@@ -83,14 +83,21 @@ def touch(store: Store, settings: Config, task: dict, **fields: Any) -> dict:
     return new
 
 
-def move(
-    store: Store, task: dict, target: str, *, token: str | None = None, event: str | None = None, **fields: Any
+def move(  # noqa: PLR0913
+    store: Store,
+    task: dict,
+    target: str,
+    *,
+    token: str | None = None,
+    event: str | None = None,
+    only_if: dict | None = None,
+    **fields: Any,
 ) -> dict:
-    """The only way a task's status changes. Ends any claim."""
+    """The only way a task's status changes. Ends any claim. `only_if` is what else must still be true of the task."""
     from_status, number = task["status"], task["number"]
     if (from_status, target) not in MOVES:
         raise WorkbenchError(f"T{number} is {from_status}, so it can't become {target}")
-    query = {"_id": task["_id"], "status": from_status, **({"claim.token": token} if token else {})}
+    query = {"_id": task["_id"], "status": from_status, **({"claim.token": token} if token else {}), **(only_if or {})}
     new = store.collection("tasks").find_one_and_update(
         query,
         {"$set": {"status": target, "claim": None, "updated": time.time(), **fields}, "$inc": {"rev": 1}},

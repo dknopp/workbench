@@ -6,6 +6,7 @@ landed meanwhile, so the branch only ever holds states that were checked as a wh
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from workbench import gitops
 from workbench.config import FEATURES, Config
 from workbench.exceptions import WorkbenchError
 from workbench.store import Store
+from workbench.tasks.common import move
 
 MAX_NAME = 40  # characters
 CLOSED = ("done", "dropped")
@@ -62,6 +64,22 @@ def dependency_problem(store: Store, settings: Config, feature: str, number: int
     return None
 
 
+def outside(store: Store, task: dict) -> list[int]:
+    """The dependencies of a feature's task that aren't part of the feature. Their work is on the base branch, and the
+    feature's branch may be older than that. Empty for every other task."""
+    if not task.get("feature"):
+        return []
+    inside = {"project": task["project"], "number": {"$in": task["depends_on"]}, "feature": task["feature"]}
+    numbers = {other["number"] for other in store.collection("tasks").find(inside, {"number": 1})}
+    return [number for number in task["depends_on"] if number not in numbers]
+
+
+def only_landing_left(task: dict) -> bool:
+    """Whether the task's work passed review, but other work landed first."""
+    last = task["review"]["last"]
+    return bool(task.get("feature") and last and last["verdict"] == "pass")
+
+
 def join(store: Store, settings: Config, feature: str, numbers: list[int]) -> bool:
     """Let the task that ships an existing feature wait for these new ones too. False: the feature is new."""
     last = shipper(store, settings.project, feature)
@@ -72,17 +90,27 @@ def join(store: Store, settings: Config, feature: str, numbers: list[int]) -> bo
     if store.collection("tasks").update_one(query, change).modified_count:
         return True
     now = store.collection("tasks").find_one({"_id": last["_id"]})
+    send_back = ", or have the user send it back first" if now["status"] not in CLOSED else ""
     raise WorkbenchError(
-        f"T{last['number']}, which ships {feature}, is already {now['status']}. Use another feature name, or have the user send it back first"
+        f"T{last['number']}, which ships {feature}, is already {now['status']}. Use another feature name{send_back}"
     )
 
 
-def leave(store: Store, task: dict) -> None:
-    """A dropped task no longer holds up its feature."""
-    if last := task.get("feature") and shipper(store, task["project"], task["feature"]):
-        store.collection("tasks").update_one(
-            {"_id": last["_id"]}, {"$pull": {"depends_on": task["number"]}, "$inc": {"rev": 1}}
-        )
+def leave(store: Store, task: dict) -> dict | None:
+    """A dropped task no longer holds up its feature. If it was the last one, there is nothing to ship, so the task that
+    ships the feature is dropped too, and returned."""
+    if not task.get("feature"):
+        return None
+    last = store.collection("tasks").find_one_and_update(
+        {"project": task["project"], "ships": task["feature"], "status": "todo"},
+        {"$pull": {"depends_on": task["number"]}, "$inc": {"rev": 1}},
+        return_document=True,
+    )
+    if not last or last["depends_on"]:
+        return None
+    with contextlib.suppress(WorkbenchError):  # a new task joined the feature meanwhile, so there is something to ship
+        return move(store, last, "dropped", event="drop", only_if={"depends_on": []})
+    return None
 
 
 def ship_spec(name: str, feature: str, base: str) -> dict:
@@ -120,7 +148,6 @@ def behind(feature: str) -> str:
 def passed_unchanged(task: dict, cwd: Path) -> bool:
     """Whether HEAD is the commit that passed review, with nothing but a merge of the feature that git made by itself. Then
     it needn't be reviewed again."""
-    last = task["review"]["last"]
-    if not last or last["verdict"] != "pass":
+    if not only_landing_left(task):
         return False
-    return gitops.is_plain_merge(cwd, last["commit"], gitops.fetch(cwd, task["feature"]))
+    return gitops.is_plain_merge(cwd, task["review"]["last"]["commit"], gitops.fetch(cwd, task["feature"]))

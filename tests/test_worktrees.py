@@ -171,6 +171,18 @@ def test_conflicts_with_the_base_are_reported_and_left_to_resolve(repo):
     assert "<<<<<<<" in (path / "a.txt").read_text()
 
 
+@pytest.mark.parametrize("clash", ["feature", "main"])
+def test_a_conflict_names_what_is_still_to_merge(repo, clash):
+    path = agent_worktree(repo)
+    push_from_elsewhere(repo, BRANCH, "mine\n")
+    push_from_elsewhere(repo, "feature", "theirs\n", "a.txt" if clash == "feature" else "b.txt")
+    push_from_elsewhere(repo, "main", "theirs\n", "a.txt" if clash == "main" else "c.txt")
+    said = worktrees.for_worker(path, AGENT, BRANCH, "feature", "main")
+    assert f"a merge of origin/{clash} is in progress" in said and "a.txt" in said
+    assert ("Then merge origin/main in too" in said) is (clash == "feature")
+    assert (path / "b.txt").exists() is (clash == "main")
+
+
 def test_a_reviewer_gets_exactly_the_branch_head(repo):
     path = agent_worktree(repo)
     head = push_from_elsewhere(repo, BRANCH, "mine\n")

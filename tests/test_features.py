@@ -12,6 +12,7 @@ from test_tasks import P, add, approve_checks, done, finish, spec
 
 from workbench import board, gitops, summary, tasks, views
 from workbench.exceptions import WorkbenchError
+from workbench.tasks import features
 
 BRANCH = "wb/feature/live-timing"
 
@@ -94,6 +95,90 @@ def test_a_dropped_task_does_not_hold_up_its_feature(store, settings):
     plan(store, settings, spec("a"), spec("b"))
     tasks.decide(store, settings, 2, "drop", "")
     assert tasks.get(store, P, 3)["depends_on"] == [1]
+
+
+def test_a_feature_with_nothing_left_is_not_shipped(store, settings, run):
+    plan(store, settings, spec("a"), spec("b"))
+    assert tasks.decide(store, settings, 1, "drop", "") == "T1 is dropped"
+    assert status(store, 3) == "todo"
+    assert "so is T3, because nothing is left to ship" in tasks.decide(store, settings, 2, "drop", "")
+    assert status(store, 3) == "dropped" and started(fill(store, settings, run)) == []
+    with pytest.raises(WorkbenchError, match="already dropped. Use another feature name$"):
+        plan(store, settings, spec("again"))
+
+
+def test_a_task_that_joins_while_the_last_one_is_dropped_still_ships(store, settings, monkeypatch):
+    plan(store, settings, spec("a"))
+    move = features.move
+
+    def join_first(*args, **options):
+        plan(store, settings, spec("just in time"))
+        return move(*args, **options)
+
+    monkeypatch.setattr(features, "move", join_first)
+    assert tasks.decide(store, settings, 1, "drop", "") == "T1 is dropped"
+    assert status(store, 2) == "todo" and tasks.get(store, P, 2)["depends_on"] == [3]
+
+
+def test_what_landed_is_shipped_when_the_rest_is_dropped(store, settings, run):
+    plan(store, settings, spec("a"), spec("b"))
+    store.collection("tasks").update_one({"number": 1}, {"$set": {"status": "done"}})
+    tasks.decide(store, settings, 2, "drop", "")
+    assert status(store, 3) == "todo" and started(fill(store, settings, run)) == ["T3"]
+
+
+def test_dropping_the_task_that_ships_leaves_the_others(store, settings):
+    plan(store, settings, spec("a"))
+    assert tasks.decide(store, settings, 2, "drop", "") == "T2 is dropped"
+    assert tasks.decide(store, settings, 1, "drop", "") == "T1 is dropped"
+
+
+# ------------------------------------------------------------------ work from outside the feature
+
+
+@pytest.fixture
+def late(store, settings, repo, run):
+    """A feature's branch that is older than work on main which T4, a risky task of that feature, needs. T2 needs nothing."""
+    add(store, settings, spec("outside"), unattended=True)
+    plan(store, settings, spec("a"))
+    gitops.ensure_branch(repo, BRANCH, "main")
+    write(repo, "outside.txt")
+    git(repo, "push", "-q", "origin", "HEAD:main")
+    store.collection("tasks").update_one({"number": 1}, {"$set": {"status": "done"}})
+    plan(store, settings, spec("needs it", depends_on=["T1"], gates=RISKY))
+    return {job["task"]: job for job in fill(store, settings, run)["dispatch"]}
+
+
+def test_a_task_starts_with_the_outside_work_it_needs(store, settings, repo, late):
+    path, _, said = open_as(store, settings, repo, late["T4"], "a1")
+    assert (path / "outside.txt").exists() and "with the newest origin/main merged in" in said
+    assert "with the newest main merged in, for T1" in said
+    path, _, said = open_as(store, settings, repo, late["T2"], "a2")
+    assert not (path / "outside.txt").exists() and "merged in" not in said
+
+
+def test_the_reviewer_sees_only_the_tasks_own_change(store, settings, repo, run, late):
+    path, who, _ = open_as(store, settings, repo, late["T4"], "a1")
+    write(path, "own.txt")
+    submit(store, settings, 4, path, who)
+    other, other_who, _ = open_as(store, settings, repo, late["T2"], "a2")
+    write(other, "other.txt")
+    submit(store, settings, 2, other, other_who)
+    (review,) = fill(store, settings, run)["dispatch"]
+    path, who, said = open_as(store, settings, repo, review, "b1")
+    command = said.partition("The change to review: git ")[2].partition(" (")[0]
+    shown = git(path, *command.split())
+    assert "own.txt" in shown and "outside.txt" not in shown
+
+    # Main moves on, but work that passed gets only the feature merged in, so it needs no second review
+    assert "it is now todo" in give_review(store, settings, 4, path, who)
+    write(repo, "later.txt")
+    git(repo, "push", "-q", "origin", "HEAD:main")
+    (job,) = fill(store, settings, run)["dispatch"]
+    path, who, _ = open_as(store, settings, repo, job, "a3")
+    assert (path / "other.txt").exists() and not (path / "later.txt").exists()
+    submit(store, settings, 4, path, who)
+    assert status(store, 4) == "done" and {"own.txt", "other.txt", "outside.txt"} <= on_remote(repo)
 
 
 # ------------------------------------------------------------------ landing

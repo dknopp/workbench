@@ -8,7 +8,7 @@ from workbench.tasks.check import Submission, checks_problem, verify
 from workbench.tasks.common import add_note, expired, get, move, parse, touch
 from workbench.tasks.constants import DECISIONS, MOVES, NEEDS_TEXT, OPEN
 from workbench.tasks.create import add
-from workbench.tasks.features import base_of, landed
+from workbench.tasks.features import base_of, landed, only_landing_left, outside
 from workbench.tasks.jobs import Agent, open_job
 from workbench.tasks.modify import claim, decide, finish, link, update
 from workbench.tasks.read import listing, ready, ready_after, unfinished
@@ -38,6 +38,8 @@ __all__ = [
     "find",
     "finish",
     "landed",
+    "only_landing_left",
+    "outside",
     "get",
     "link",
     "listing",

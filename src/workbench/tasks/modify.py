@@ -210,11 +210,13 @@ def decide(store: Store, settings: Config, number: int, decision: str, text: str
     if decision in ("send_back", "unblock"):
         fields["review"] = {**task["review"], "rounds": 0}
     move(store, task, target, event=decision, **fields)
-    if decision == "drop":
-        features.leave(store, task)
+    shipper = features.leave(store, task) if decision == "drop" else None
     if text.strip():
         add_note(store, settings.project, number, "decision", f"The user's decision ({decision}): {text}")
     unblocked = ready_after(store, settings.project, number) if target == "done" else []
-    return f"T{number} is {target}" + (
-        "; now ready: " + ", ".join(f"T{x['number']}" for x in unblocked) if unblocked else ""
-    )
+    said = [f"T{number} is {target}"]
+    if shipper:
+        said.append(f"so is T{shipper['number']}, because nothing is left to ship on {shipper['ships']}")
+    if unblocked:
+        said.append("now ready: " + ", ".join(f"T{other['number']}" for other in unblocked))
+    return "; ".join(said)

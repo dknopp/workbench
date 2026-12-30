@@ -56,8 +56,9 @@ lands on `wb/feature/<name>` as soon as it is finished, so the next can start wh
 contains everything that landed before it and the checks passed on that exact commit; tasks with the review gate land after
 the review passes. Each task still has a small pull request into the feature branch, which GitHub marks as merged when the
 work lands. A last task brings the whole feature to you as one pull request, with everything you need to check. Your CI doesn't
-hold up a landing: only the check commands in `.workbench.toml` do. Without a feature, a task that depends on another waits until
-you have merged that one.
+hold up a landing: only the check commands in `.workbench.toml` do. A task that needs work from outside its feature starts with
+the newest base branch merged in. If you drop every task of a feature, the one that ships it is dropped too. Without a
+feature, a task that depends on another waits until you have merged that one.
 
 **What always asks you:** approving a plan, dropping a task, taking a task over from another session, ending a run to start
 another, approving check commands, merging a PR and pushing to the default branch. The guard matches command text, so it is
